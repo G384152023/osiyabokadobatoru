@@ -523,11 +523,15 @@ setInterval(() => {
 // ---------------- 演出 ----------------
 const ctx = $('#fx').getContext('2d'); let parts = [];
 function burst(x, y, cols, n = 40, sp = 9) { for (let i = 0; i < n; i++) { const a = Math.random() * 6.28, v = sp * (.3 + Math.random()); parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 2, l: 1, c: cols[i % cols.length], r: 3 + Math.random() * 5 }); } }
-(function loop() {
+function loop() {
   ctx.clearRect(0, 0, 1600, 900); parts = parts.filter(p => (p.l -= .022) > 0);
   for (const p of parts) { p.x += p.vx; p.y += p.vy; p.vy += .25; p.vx *= .97; ctx.globalAlpha = p.l; ctx.fillStyle = p.c; ctx.beginPath(); ctx.arc(p.x, p.y, p.r * p.l, 0, 6.28); ctx.fill(); }
-  ctx.globalAlpha = 1; requestAnimationFrame(loop);
-})();
+  ctx.globalAlpha = 1;
+  const now = performance.now(); fxq = fxq.filter(f => now - f.t0 < FX2.dur[f.kind] * 1000);
+  for (const f of fxq) if (now >= f.t0) FX2.draw(ctx, f.kind, (now - f.t0) / (FX2.dur[f.kind] * 1000), f.x, f.y, f.s, f.col);
+  requestAnimationFrame(loop);
+}
+setTimeout(loop, 0);
 function slash(a, b, col) {
   let t = 0; const cx = (a[0] + b[0]) / 2, cy = Math.min(a[1], b[1]) - 160;
   const step = () => { t += .07; const u = Math.min(t, 1), x = (1 - u) ** 2 * a[0] + 2 * (1 - u) * u * cx + u * u * b[0], y = (1 - u) ** 2 * a[1] + 2 * (1 - u) * u * cy + u * u * b[1];
@@ -538,28 +542,41 @@ function pop(x, y, txt, col, delay = 0, small = false) { setTimeout(() => { cons
 function shake() { const w = $('#wrap'); w.classList.remove('shake'); void w.offsetWidth; w.classList.add('shake'); }
 function flash() { $('#flash').style.opacity = 1; setTimeout(() => $('#flash').style.opacity = 0, 120); }
 function big(t) { const b = $('#big'); b.textContent = t; b.classList.remove('on'); void b.offsetWidth; b.classList.add('on'); }
-// 画面中央に大きなエフェクト画像を出す（FXIMG を使う。黒背景は screen 合成で消える）
-function showFxImg(kind, idx) { try { const el = $('#fximg'); if (!el || typeof FXIMG === 'undefined' || !FXIMG[kind]) return; el.style.backgroundImage = `url(${FXIMG[kind]})`; if (idx !== undefined && idx !== null && idx !== myIndex()) { const [x, y] = plateHit(idx); el.style.left = x + 'px'; el.style.top = y + 'px'; el.style.width = '300px'; el.style.height = '300px'; el.style.margin = '-150px 0 0 -150px'; } else { el.style.left = '50%'; el.style.top = '46%'; el.style.width = '620px'; el.style.height = '620px'; el.style.margin = '-310px 0 0 -310px'; } el.classList.remove('on'); void el.offsetWidth; el.classList.add('on'); } catch (e) { } }
+// イラスト調のエフェクト（fx2.js）。自分のときは画面中央に大きく、他の人のときはその人の名札のところに出す
+// 同じ人に同時にいくつか起きたら、少しずつずらして順番に見せる
+let fxq = [];
+function showFx(kind, idx, col) {
+  const t = performance.now(), mine = idx === undefined || idx === null || idx === myIndex(), seat = mine ? -1 : idx;
+  if (fxq.some(f => f.seat === seat && f.kind === kind && t - f.t0 < 150)) return;
+  const [x, y, s] = mine ? [800, 414, 1.75] : [...plateHit(idx), 1];
+  const last = fxq.filter(f => f.seat === seat).reduce((m, f) => Math.max(m, f.t0 + 380), t);
+  fxq.push({ kind, seat, x, y, s, col, t0: Math.min(last, t + 1200) });
+}
+// 攻撃の絵はカードの職業で変える
+function attackFx(c) {
+  if (!c) return 'slash';
+  if (c.cls === 'neutral') return c.name.includes('爆') ? 'fire' : 'slash';
+  return { thief: 'dagger', ninja: 'shuriken', mage: 'magic', priest: 'holy', alchemist: 'flask', hexer: 'curse', gambler: 'dice' }[c.cls] || 'slash';
+}
 let toastT; function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), 1600); }
 
 function effects(prevPhase) {
   const G = A.G, me = myIndex();
-  let justPlayedHeal = false;
+  let justPlayedHeal = false, hitCard = null;
   // 使われたカード
   if (G.phase === 'turn' && G.shownNo !== A.shownNo && G.shownCard) {
     if (A.shownNo >= 0 || prevPhase === 'turn') {
       // 状態がまとめて届いて途中のカード表示が飛んだときは、飛ばされたカードの音（他の人の炎カードなど）もここで鳴らす
       for (const h of (G.shownHist || []).filter(h => h.no > A.shownNo && h.no < G.shownNo)) { const hc = DB.get(h.id); if (hc) sfx(cardSound(hc) || 'play'); }
       $('#played').innerHTML = cardHTML(G.shownCard); clearTimeout(effects.t); effects.t = setTimeout(() => $('#played').innerHTML = '', 2200);
-      const c = DB.get(G.shownCard), col = DB.colorOf(c);
+      const c = DB.get(G.shownCard), col = DB.colorOf(c); hitCard = c && DB.hits(c) ? c : null;
       sfx(cardSound(c) || 'play');
       if (c) {
-        const [sx, sy] = plateHit(G.shownBy);
-        if ((c.createN || 0) > 0) { sfx('brew'); burst(sx, sy, ['#69db7c', '#ffd43b', '#fff'], 40, 7); showFxImg('brew', G.shownBy); }
-        else if (c.id === 'potion' || c.id === 'n_elixir' || c.rarity === 'brew' || (c.heal || 0) > 0 || (c.cleanseN || 0) > 0 || c.cleanse) { justPlayedHeal = true; sfx('potion'); burst(sx, sy, ['#69db7c', '#8ce99a', '#fff'], 30, 5); showFxImg('potion', G.shownBy); }
+        if ((c.createN || 0) > 0) { sfx('brew'); showFx('brew', G.shownBy); }
+        else if (c.id === 'potion' || c.id === 'n_elixir' || c.rarity === 'brew' || (c.heal || 0) > 0 || (c.cleanseN || 0) > 0 || c.cleanse) { justPlayedHeal = true; sfx('potion'); showFx('heal', G.shownBy); }
       }
       for (const j of G.shownTargets || []) slash(plateHit(G.shownBy), plateHit(j), col);
-      for (const f of G.fx || []) { if (f.t === 'jackpot') { sfx('jackpot'); big(`大当たり！ ×${f.mult}`); burst(800, 420, ['#ffd43b', '#fff', '#ff5c8a'], 90, 12); showFxImg('jackpot', G.shownBy); } if (f.t === 'miss') big('ハズレ…'); if (f.t === 'crit') { sfx('crit'); big('会心！'); burst(800, 420, ['#ffd43b', '#fff'], 60, 10); showFxImg('crit', G.shownBy); } }
+      for (const f of G.fx || []) { if (f.t === 'jackpot') { sfx('jackpot'); big(`大当たり！ ×${f.mult}`); showFx('jackpot', G.shownBy); } if (f.t === 'miss') big('ハズレ…'); if (f.t === 'crit') { sfx('crit'); big('会心！'); showFx('crit', G.shownBy); } }
     }
   }
   A.shownNo = G.shownNo;
@@ -570,17 +587,19 @@ function effects(prevPhase) {
       if (p.hp < b.hp) { const d = b.hp - p.hp; list.push(['-' + d, '#ff4d6d']);
         const dotTurn = A.lastTurn !== G.turnNo && G.turn === i && (b.burn > 0 || b.poison > 0);
         if (dotTurn) {
-          if (b.poison > 0) { sfx('poison'); burst(x, y, ['#69db7c', '#b197fc', '#51cf66'], 35, 6); showFxImg('poison', i); }
-          if (b.burn > 0) { sfx('burn'); burst(x, y, ['#ff922b', '#ffd43b', '#ff6b6b'], 35, 6); showFxImg('burn', i); }
-        } else { burst(x, y, ['#ffd43b', '#ff6b6b', '#fff'], d >= 10 ? 70 : 35, d >= 10 ? 12 : 8); sfx('attack'); showFxImg('attack', i); }
+          if (b.poison > 0) { sfx('poison'); showFx('poison', i); }
+          if (b.burn > 0) { sfx('burn'); showFx('fire', i); }
+        } else { if (!hitCard) sfx('attack'); showFx(attackFx(hitCard), i, hitCard ? DB.colorOf(hitCard) : undefined); }
         if (isMe) { flash(); shake(); if (!dotTurn) sfx('hit'); } else if (d >= 10) shake();
         document.querySelector(`.plate[data-i="${i}"]`)?.classList.add('shk'); }
-      else if (p.hp > b.hp) { if (isMe) sfx('heal'); list.push(['+' + (p.hp - b.hp), '#69db7c']); burst(x, y, ['#8ce99a', '#d3f9d8'], 30, 5); if (!justPlayedHeal) showFxImg('potion', i); }
-      if (p.shield > b.shield) { list.push(['盾+' + (p.shield - b.shield), '#74c0fc']); burst(x, y, ['#74c0fc', '#fff'], 25, 5); sfx('shield'); showFxImg('shield', i); }
-      if (p.burn > b.burn) { list.push(['火傷' + p.burn, '#ff922b']); burst(x, y, ['#ff922b', '#ffd43b', '#ff6b6b'], 30, 6); sfx('burn'); showFxImg('burn', i); }
-      if (p.poison > b.poison) { list.push(['毒' + p.poison, '#69db7c']); burst(x, y, ['#69db7c', '#b197fc', '#51cf66'], 30, 6); sfx('poison'); showFxImg('poison', i); }
+      else if (p.hp > b.hp) { if (isMe) sfx('heal'); list.push(['+' + (p.hp - b.hp), '#69db7c']); if (!justPlayedHeal) showFx('heal', i); }
+      if (p.shield > b.shield) { list.push(['盾+' + (p.shield - b.shield), '#74c0fc']); sfx('shield'); showFx('shield', i); }
+      if (p.burn > b.burn) { list.push(['火傷' + p.burn, '#ff922b']); sfx('burn'); showFx('fire', i); }
+      if (p.poison > b.poison) { list.push(['毒' + p.poison, '#69db7c']); sfx('poison'); showFx('poison', i); }
       if (p.weak > b.weak) list.push(['弱体', '#b197fc']);
       if (p.vuln > b.vuln) list.push(['脆弱', '#e599f7']);
+      if (p.weak > b.weak || p.vuln > b.vuln) { sfx('debuff'); showFx('debuff', i); }
+      if (p.str > b.str || p.thorns > b.thorns) { sfx('buff'); showFx('buff', i); }
       if (p.str > b.str) list.push(['筋力+' + (p.str - b.str), '#ffa94d']);
       if (p.thorns > b.thorns) list.push(['棘+' + (p.thorns - b.thorns), '#dee2e6']);
       if (b.alive && !p.alive) { list.push(['脱落', '#adb5bd']); burst(x, y, ['#6b5b4b', '#c9b79c'], 50, 4); }
@@ -711,22 +730,25 @@ function noise(dur, type, f, g0, delay, f2) {
   const gn = a.createGain(); gn.gain.setValueAtTime(Math.max(.0001, g0 * sfxVol), t); gn.gain.exponentialRampToValueAtTime(.001, t + dur);
   s.connect(fl); fl.connect(gn); gn.connect(a.destination); s.start(t); s.stop(t + dur + .02);
 }
+// 重ねて作った効果音（fx2.js の SND2）に置きかえるもの。ここにない名前は下の今までの音を鳴らす
+const SND_MAP = { sword: 'slash', dagger: 'dagger', shuriken: 'shuriken', magic: 'magic', holy: 'holy', curse: 'curse', coin: 'dice', flask: 'flask', poison: 'poison', shield: 'shield', potion: 'heal', heal: 'heal', brew: 'brew', buff: 'buff', debuff: 'debuff', crit: 'crit', jackpot: 'jackpot' };
+const sndLast = {};
 function sfx(name) {
   if (!sndOn) return;
+  const nk = SND_MAP[name];
+  if (nk) {
+    // 全体攻撃などで同じ音が同時に重なって大きくならないように、ほぼ同時の同じ音は1回だけ
+    const t = performance.now(); if (t - (sndLast[nk] || -999) < 120) return; sndLast[nk] = t;
+    const a = ac(); if (a) try { SND2.play(a, a.destination, nk, sfxVol); } catch (e) { }
+    return;
+  }
   try { if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)(); if (AC.state === 'suspended') AC.resume(); } catch (e) { return; }
   if (name === 'play') { tone(520, .08, 'triangle', .10); tone(780, .10, 'triangle', .08, .05); }
   else if (name === 'hit') tone(150, .16, 'sawtooth', .12);
-  else if (name === 'heal') { tone(660, .12, 'sine', .10); tone(990, .16, 'sine', .08, .08); }
-  else if (name === 'jackpot') [523, 659, 784, 1047].forEach((f, i) => tone(f, .16, 'triangle', .11, i * .07));
-  else if (name === 'crit') { tone(220, .12, 'sawtooth', .12); tone(880, .18, 'square', .10, .06); tone(1320, .22, 'square', .08, .12); }
   else if (name === 'turn') { tone(440, .09, 'sine', .09); tone(660, .12, 'sine', .08, .07); }
   else if (name === 'end') [392, 523, 659, 784].forEach((f, i) => tone(f, .22, 'triangle', .11, i * .09));
-  else if (name === 'poison') { tone(320, .12, 'sine', .11); tone(215, .15, 'sine', .10, .07); tone(150, .18, 'triangle', .08, .14); }
   else if (name === 'burn') { tone(170, .14, 'sawtooth', .08); tone(255, .15, 'sawtooth', .07, .06); tone(360, .12, 'sawtooth', .05, .12); }
-  else if (name === 'shield') { tone(740, .10, 'triangle', .10); tone(1180, .15, 'triangle', .07, .05); }
   else if (name === 'attack') { tone(210, .09, 'square', .10); tone(95, .15, 'sawtooth', .11, .02); }
-  else if (name === 'potion') { tone(520, .09, 'sine', .10); tone(700, .09, 'sine', .10, .06); tone(930, .13, 'sine', .09, .12); }
-  else if (name === 'brew') { tone(440, .08, 'triangle', .09); tone(660, .08, 'triangle', .09, .05); tone(880, .08, 'triangle', .09, .10); tone(560, .13, 'sine', .08, .15); }
   else if (name === 'click') tone(700, .06, 'triangle', .07);
   else if (name === 'fire') {
     // パッ＋ゴォッ：元の音はサイン波の唸りではなくノイズのうなりだったので、ノイズ主体で再現
@@ -755,13 +777,6 @@ function sfx(name) {
       ns.start(t); ns.stop(t + 1.5); o.start(t); o.stop(t + 1.5); bs.start(t); bs.stop(t + 1.4);
     }
   }
-  else if (name === 'sword') { noise(.18, 'bandpass', 2500, .14, 0, 400); tone(2200, .06, 'triangle', .05); tone(180, .1, 'sawtooth', .05, .02); }
-  else if (name === 'dagger') { noise(.12, 'bandpass', 3200, .12, 0, 800); tone(2600, .05, 'triangle', .04); }
-  else if (name === 'magic') { [880, 1108, 1318, 1760].forEach((f, i) => tone(f, .14, 'sine', .07, i * .05)); tone(440, .2, 'sine', .05, .1); }
-  else if (name === 'holy') { [523, 659, 784].forEach((f, i) => tone(f, .3, 'sine', .08, i * .09)); }
-  else if (name === 'curse') { tone(110, .4, 'sawtooth', .07); tone(116, .4, 'sawtooth', .06, .05); tone(55, .5, 'sine', .08); }
-  else if (name === 'coin') { [1568, 2093].forEach((f, i) => tone(f, .08, 'square', .04, i * .06)); tone(2637, .1, 'sine', .05, .12); }
-  else if (name === 'buff') { [330, 415, 494, 660].forEach((f, i) => tone(f, .12, 'triangle', .08, i * .06)); }
   else if (name === 'draw') { tone(1046, .08, 'sine', .06); tone(1568, .1, 'sine', .05, .05); }
 }
 // カードの効果・職業で効果音を変える（炎→fire、戦士の攻撃→sword、魔法使いの攻撃→magic、毒→poison、忍者の攻撃→dagger…）
@@ -772,7 +787,7 @@ function cardSound(c) {
   if (c.createN > 0) return 'brew';
   if (c.damage > 0 || c.bodySlam || c.perDebuff > 0) {
     if (c.cls === 'neutral' && c.name.includes('爆')) return 'fire';
-    const k = { warrior: 'sword', knight: 'sword', thief: 'dagger', mage: 'magic', priest: 'holy', alchemist: 'brew', hexer: 'curse', gambler: 'coin', ninja: 'dagger' }[c.cls]; if (k) return k;
+    const k = { warrior: 'sword', knight: 'sword', thief: 'dagger', mage: 'magic', priest: 'holy', alchemist: 'flask', hexer: 'curse', gambler: 'coin', ninja: 'shuriken' }[c.cls]; if (k) return k;
   }
   if (c.heal > 0 || c.cleanseN > 0 || c.cleanse || c.regen > 0) return 'potion';
   if (c.shield > 0) return 'shield';
@@ -780,7 +795,7 @@ function cardSound(c) {
   if (c.steal > 0 || c.junk > 0) return 'dagger';
   if (c.luck > 0 || c.jackpot > 0 || c.mpJackpot > 0 || c.rig) return 'coin';
   if (c.mp > 0 || c.draw > 0) return 'draw';
-  if (c.weak > 0 || c.vuln > 0) return 'curse';
+  if (c.weak > 0 || c.vuln > 0) return 'debuff';
   return null;
 }
 const sndBtn = $('#sndBtn');

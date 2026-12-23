@@ -133,6 +133,33 @@ $('#deckBtn').onclick = () => {
   setDeckOpen(true);
 };
 $('#deckClose').onclick = () => setDeckOpen(false);
+// ---------------- カード図鑑 ----------------
+let cxTab = 'neutral', cxUp = false;
+const RAR = { starter: 0, common: 1, uncommon: 2, rare: 3, brew: 4 };
+function renderCodex() {
+  const tabs = [['neutral', '共通', '#868e96'], ...DB.classes.map(k => [k.id, k.name, k.color]), ['brew', '薬など', '#2f9e44'], ['relic', 'お守り', '#e8a317'], ['champ', '勝者のバフ', '#e0336f']];
+  $('#cxTabs').innerHTML = tabs.map(([id, n, c]) => `<button class="btn ${cxTab === id ? 'on' : ''}" style="--k:${c}" data-x="${id}">${esc(n)}</button>`).join('');
+  const box = $('#cxGrid'), isRelic = cxTab === 'relic' || cxTab === 'champ';
+  $('#cxUp').classList.toggle('hide', isRelic); $('#cxUp').textContent = cxUp ? '元のカードを見る' : '強化後を見る';
+  box.className = isRelic ? 'cxrelics' : 'deckgrid';
+  if (isRelic) {
+    const L = cxTab === 'relic' ? DB.relics : DB.champBuffs;
+    $('#cxInfo').textContent = cxTab === 'relic' ? `お守り ${L.length}個。試合のあとにもらえて、ずっと効きます` : `1戦ごとに、勝った人だけがひとつ選べます。次の試合だけ効きます`;
+    box.innerHTML = L.map(r => `<div class="cxr"><svg><use href="#i-${r.icon}"/></svg><div><b>${esc(r.name)}</b><span>${esc(r.desc)}</span></div></div>`).join('');
+  } else {
+    const other = c => c.rarity === 'brew' || c.unplayable || !(c.rarity in RAR);
+    const L = DB.cards.filter(c => !c.upgraded && (cxTab === 'brew' ? other(c) : c.cls === cxTab && !other(c))).sort((a, b) => (RAR[a.rarity] ?? 9) - (RAR[b.rarity] ?? 9) || a.cost - b.cost);
+    const k = DB.classes.find(x => x.id === cxTab);
+    $('#cxInfo').textContent = `${L.length}種類` + (k ? `　${k.desc}` : '');
+    box.innerHTML = L.map(c => cardHTML(cxUp && DB.canUpgrade(c.id) ? c.id + '+' : c.id).replace('class="card', 'class="card static')).join('');
+  }
+  box.scrollTop = 0;
+}
+function openCodex() { const P = A.G && A.G.players[myIndex()]; if (P) cxTab = P.cls; renderCodex(); $('#codex').classList.remove('hide'); }
+document.querySelectorAll('[data-codex]').forEach(b => { b.onclick = openCodex; });
+$('#cxClose').onclick = () => { $('#codex').classList.add('hide'); $('#tip').style.opacity = 0; };
+$('#cxUp').onclick = () => { cxUp = !cxUp; renderCodex(); };
+$('#cxTabs').addEventListener('click', e => { const b = e.target.closest('[data-x]'); if (b) { cxTab = b.dataset.x; renderCodex(); } });
 $('#bHost').onclick = async () => {
   const n = myName(); if (!n) return; A.me.name = n;
   const code = String(1000 + Math.floor(Math.random() * 9000));
@@ -158,7 +185,7 @@ function toTitle(t) {
   Net.close(); A.G = null; A.eng = null; A.host = false; A.online = false; A.phase = ''; A.snaps = {};
   A.backupG = null; A.backupHost = ''; A.backupAt = 0; A.lastStateAt = 0;
   if (reTimer) { clearTimeout(reTimer); reTimer = null; }
-  ['#lobby', '#draft', '#reward', '#matchEnd', '#final', '#battle', '#dim', '#quit', '#volbox', '#help', '#deckView', '#logView', '#quitView'].forEach(s => $(s).classList.add('hide'));
+  ['#lobby', '#draft', '#reward', '#matchEnd', '#final', '#battle', '#dim', '#quit', '#volbox', '#help', '#deckView', '#logView', '#quitView', '#codex', '#stampBox'].forEach(s => $(s).classList.add('hide'));
   setDeckOpen(false);
   $('#entry').classList.remove('hide'); $('#hand').innerHTML = ''; $('#plates').innerHTML = ''; $('#glows').innerHTML = '';
   msg(t || '');
@@ -171,9 +198,9 @@ $('#quitNo').onclick = () => { $('#quitView').classList.add('hide'); };
 function apply(G) {
   const prevPhase = A.phase;
   A.G = G; A.endAt = performance.now() / 1000 + (G.timeLeft || 0);
-  if (G.phase !== 'turn') A.sel = -1;
+  if (G.phase !== 'turn') { A.sel = -1; A.hov = -1; $('#stampBox').classList.add('hide'); }
   if (A.sel >= 0 && (G.turn !== myIndex() || A.sel >= (G.players[myIndex()]?.hand.length || 0))) A.sel = -1;
-  if (G.phase !== prevPhase) { A.rmode = ''; setDeckOpen(false); }
+  if (G.phase !== prevPhase) { A.rmode = ''; $('#tip').style.opacity = 0; setDeckOpen(false); }
   render(prevPhase);
   A.phase = G.phase;
 }
@@ -203,7 +230,10 @@ function renderLobby() {
   $('#lsub').textContent = A.online ? (A.host ? '友だちに部屋コードを教えてね。そろったら開始！' : 'ホストが開始するのを待っています') : 'CPUの数を決めて開始！';
   $('#code').textContent = A.online ? A.code : ''; $('#bCopy').classList.toggle('hide', !A.online); $('#codebox').classList.toggle('hide', !A.online);
   // 相手の職業は見えない（自分のだけ表示する）
-  $('#plist').innerHTML = G.players.map((q, j) => `<li><span>${esc(q.name)}${j === 0 && A.online ? ' <small>ホスト</small>' : ''}${q.id === A.me.id ? ' <small style="color:#ff8fab">あなた</small>' : ''}${q.cpu ? ' <small style="color:var(--t1)">CPU</small>' : ''}</span><small>${q.id === A.me.id ? esc(DB.cls(q.cls).name) : '<span style="color:var(--t1)">？</span>'}</small></li>`).join('');
+  const team = G.mode === 'team', n0 = G.players.filter(q => q.team === 0).length, okTeam = !team || (G.players.length >= 4 && n0 * 2 === G.players.length);
+  [...$('#modeBtns').children].forEach(b => { b.style.outline = (G.mode || 'solo') === b.dataset.m ? '3px solid var(--gold)' : ''; b.disabled = !A.host; });
+  $('#modeNote').textContent = team ? `赤${n0}人・青${G.players.length - n0}人。${A.host ? '名前の横の色を押すとチームを変えられます' : '自分の色を押すとチームを変えられます'}` : '';
+  $('#plist').innerHTML = G.players.map((q, j) => `<li><span>${team ? `<button class="tm t${q.team}" data-tm="${j}" ${A.host || j === me ? '' : 'disabled'}>${q.team ? '青' : '赤'}</button>` : ''}${esc(q.name)}${j === 0 && A.online ? ' <small>ホスト</small>' : ''}${q.id === A.me.id ? ' <small style="color:#ff8fab">あなた</small>' : ''}${q.cpu ? ' <small style="color:var(--t1)">CPU</small>' : ''}</span><small>${q.id === A.me.id ? esc(DB.cls(q.cls).name) : '<span style="color:var(--t1)">？</span>'}</small></li>`).join('');
   $('#classes').innerHTML = DB.classes.map(k => `<button class="btn ${p && p.cls === k.id ? 'on' : ''}" style="--k:${k.color}" data-c="${k.id}">${esc(k.name)}</button>`).join('') + `<button class="btn" style="--k:#868e96" data-c="random">🎲 ランダム</button>`;
   const k = DB.cls(p ? p.cls : DB.classes[0].id);
   $('#cdesc').innerHTML = `<b>${esc(k.name)}</b>　HP${k.hp + (DB.rules.hpBonus || 10)}（第1戦）・MP${k.mp}・毎ターン${k.draw}枚<br>${esc(k.desc)}<br>HPは1戦ごとに+${DB.hpGrowthFor(k)}ずつ大きくなります（最終戦は${k.hp + (DB.rules.hpBonus || 10) + 4 * DB.hpGrowthFor(k)}）。`;
@@ -217,9 +247,11 @@ function renderLobby() {
   const mc = G.matchCount || 5, mr = $('#matchRange');
   if (document.activeElement !== mr) mr.value = mc;
   $('#matchLabel').textContent = mc + '戦';
-  $('#bStart').classList.toggle('hide', !A.host); $('#bStart').disabled = G.players.length < 2;
-  $('#lhint').textContent = A.host ? `${G.players.length}人（2〜10人）` : '';
+  $('#bStart').classList.toggle('hide', !A.host); $('#bStart').disabled = G.players.length < 2 || !okTeam;
+  $('#lhint').textContent = A.host ? (okTeam ? `${G.players.length}人（2〜10人）` : G.players.length < 4 ? 'チーム戦は4人から' : '赤と青を同じ人数にしてね') : '';
 }
+$('#modeBtns').addEventListener('click', e => { const b = e.target.closest('[data-m]'); if (b && A.host) act({ kind: 'mode', cardId: b.dataset.m }); });
+$('#plist').addEventListener('click', e => { const b = e.target.closest('[data-tm]'); if (b) act({ kind: 'team', target: +b.dataset.tm }); });
 $('#classes').addEventListener('click', e => {
   const b = e.target.closest('[data-c]'); if (!b) return;
   if (b.dataset.c === 'random') { const ks = DB.classes; act({ kind: 'class', cardId: ks[Math.floor(Math.random() * ks.length)].id }); }
@@ -231,7 +263,7 @@ $('#matchRange').addEventListener('input', e => { $('#matchLabel').textContent =
 $('#matchRange').addEventListener('change', e => { act({ kind: 'matchcount', card: +e.target.value }); });
 $('#bAdd').onclick = () => { if (A.eng.addCpu()) broadcast(); };
 $('#bDel').onclick = () => { if (A.eng.removeCpu()) broadcast(); };
-$('#bStart').onclick = () => { if (A.eng.G.players.length >= 2) { A.eng.startRun(); broadcast(); } };
+$('#bStart').onclick = () => { if (A.eng.G.players.length >= 2 && A.eng.teamsOk()) { A.eng.startRun(); broadcast(); } };
 $('#bCopy').onclick = () => { navigator.clipboard?.writeText(A.code).then(() => toast('コピーしました'), () => toast('コード: ' + A.code)); };
 
 // ---------------- 対戦画面 ----------------
@@ -244,6 +276,16 @@ function seatPos(i) {
 }
 const plateHit = i => { const [x, y] = seatPos(i); return i === myIndex() ? [x, y] : [x, y - 70]; };
 const needTarget = () => { const G = A.G, p = G && G.players[myIndex()]; if (A.sel < 0 || !p) return false; const c = DB.get(p.hand[A.sel]); return !!c && DB.targeted(c); };
+const selCard = () => { const G = A.G, p = G && G.players[myIndex()]; return p && G.phase === 'turn' && G.turn === myIndex() && A.sel >= 0 ? DB.get(p.hand[A.sel]) : null; };
+// 今クリックで選べる名札か（攻撃の相手／チーム戦の味方への回復・盾）
+function pickable(i) {
+  const G = A.G, me = myIndex(), P = G.players[me], q = G.players[i];
+  if (!P || G.phase !== 'turn' || i === me || !q.alive) return false;
+  if (!P.alive) return false;
+  const c = selCard(); if (!c) return false;
+  if (DB.targeted(c)) return isFoe(G, me, i) && !blocked(i);
+  return G.mode === 'team' && DB.supportable(c) && !isFoe(G, me, i);
+}
 const blocked = j => targetBlocked(A.G, myIndex(), j);
 
 // 状態異常・バフの説明（12種）。チップ／カード／名札・パネルで同じ文言を使う
@@ -263,6 +305,9 @@ const STATUS_HELP = {
   spring: '泉：3ターンに1回MP+1回復する。数字は次の発動までのターン数',
   ring: '指輪：3ターンに1回MP+1回復する。数字は次の発動までのターン数',
   guard: '勝者の守り：3ターンに1回、ターン開始時に盾+5。数字は次の発動までのターン数',
+  evade: '変わり身：次に受ける攻撃カードを1回だけ必ずかわす（毒や火傷は防げない）',
+  bounty: '賞金首：カードでこの人を倒した人はポイント+1（チーム戦では次の報酬の行動+1）',
+  wisdom: '勝者の知恵：毎ターン、1枚多く引く',
   gangup: '袋叩き軽減：1ターンの間に受ける2回目以降の攻撃のダメージが減る（2回目-10%、3回目-20%、4回目以降-30%、端数は切り上げ）。自分のターンが来たら数え直す',
 };
 // 効果の説明文（袋叩き軽減は今の軽減%を差し込む）
@@ -285,6 +330,8 @@ function cardEffectKeys(c) {
   if ((c.regen || 0) > 0) add('regen');
   if ((c.luckBuff || 0) > 0) add('lucky');
   if (c.rig) add('rigged');
+  if (c.evade > 0) add('evade');
+  if (c.bounty) add('bounty');
   return k;
 }
 function cardEffectHelpHTML(c) {
@@ -311,6 +358,9 @@ function playerEffectKeys(p) {
   if (p.relics && (p.relics.includes('mana_spring') || p.champBuff === 'champ_spring')) k.push('spring');
   if (p.relics && p.relics.includes('mana_ring')) k.push('ring');
   if (p.champBuff === 'champ_guard') k.push('guard');
+  if (p.champBuff === 'champ_wisdom') k.push('wisdom');
+  if (p.evade) k.push('evade');
+  if (p.bounty) k.push('bounty');
   return k;
 }
 function playerEffectTitle(p) {
@@ -341,6 +391,8 @@ function showPlayerTip(el, pl) {
 }
 function statusChips(p) {
   const s = [];
+  if (p.bounty) s.push(['賞金首', '#ffd43b', STATUS_HELP.bounty]);
+  if (p.evade) s.push(['変わり身' + (p.evade > 1 ? p.evade : ''), '#a5d8ff', STATUS_HELP.evade]);
   if (p.shield) s.push(['盾' + p.shield, '#74c0fc', STATUS_HELP.shield]);
   if (p.burn) s.push(['火傷' + p.burn, '#ff922b', STATUS_HELP.burn]);
   if (p.poison) s.push(['毒' + p.poison, '#69db7c', STATUS_HELP.poison]);
@@ -356,6 +408,7 @@ function statusChips(p) {
   if (p.relics && (p.relics.includes('mana_spring') || p.champBuff === 'champ_spring')) { const rem = ((3 - (p.turnsTaken % 3)) % 3) || 3; s.push(['泉あと' + rem, '#74c0fc', STATUS_HELP.spring]); }
   if (p.relics && p.relics.includes('mana_ring')) { const rem = ((3 - (p.turnsTaken % 3)) % 3) || 3; s.push(['指輪あと' + rem, '#74c0fc', STATUS_HELP.ring]); }
   if (p.champBuff === 'champ_guard') { const rem = ((3 - (p.turnsTaken % 3)) % 3) || 3; s.push(['守りあと' + rem, '#74c0fc', STATUS_HELP.guard]); }
+  if (p.champBuff === 'champ_wisdom') s.push(['知恵', '#74c0fc', STATUS_HELP.wisdom]);
   return s.map(([t, c]) => `<span class="chip" style="color:${c}">${t}</span>`).join('');
 }
 
@@ -376,22 +429,23 @@ function renderBattle(prevPhase) {
   const o = others(), sc = o.length <= 5 ? 1 : o.length <= 7 ? .86 : .74;
   $('#plates').innerHTML = o.map(i => {
     const q = G.players[i], k = DB.cls(q.cls), [x, y] = seatPos(i);
-    const pick = myTurn && needTarget() && q.alive && !blocked(i);
-    const tip = pick ? '▼ クリックで狙う' : myTurn && needTarget() && q.alive && blocked(i) ? '<span style="color:#868e96">連続では狙えない</span>' : '';
-    const st = G.phase === 'turn' ? (q.alive ? '' : '<span class="chip">脱落</span>') + statusChips(q) + `<span class="chip">手札${q.hand.length}</span>` : `<span class="chip" style="color:#ffc078">${q.rank}位 +${q.lastGain}</span>`;
-    return `<div class="plate glass ${pick ? 'pick' : ''} ${turn && G.turn === i ? 'turn' : ''} ${turn && !q.alive ? 'dead' : ''}" data-i="${i}" title="${esc(playerEffectTitle(q))}" style="left:${x}px;top:${y}px;--s:${sc}">
-      <div class="hd" style="--c:${k.color}"><span data-cls="${q.cls}" style="cursor:help">${esc(k.name)}${q.cpu ? '・CPU' : ''}</span><span>${q.points}pt</span></div>
+    const pick = pickable(i), foe = isFoe(G, me, i), team = G.mode === 'team';
+    const tip = pick ? (foe ? '▼ クリックで狙う' : '▼ この味方に使う') : myTurn && needTarget() && q.alive && foe && blocked(i) ? '<span style="color:#868e96">連続では狙えない</span>' : '';
+    const st = G.phase === 'turn' ? (q.alive ? '' : '<span class="chip">脱落</span>') + statusChips(q) + `<span class="chip">手札${q.hand.length}</span>` : `<span class="chip" style="color:#ffc078">${team ? (q.rank === 1 ? '勝ち' : '負け') : q.rank + '位'} +${q.lastGain}</span>`;
+    return `<div class="plate glass ${team ? 'tm' + q.team : ''} ${pick ? 'pick' : ''} ${turn && G.turn === i ? 'turn' : ''} ${turn && !q.alive ? 'dead' : ''}" data-i="${i}" title="${esc(playerEffectTitle(q))}" style="left:${x}px;top:${y}px;--s:${sc}">
+      <div class="hd" style="--c:${k.color}"><span>${team ? `<em class="tm t${q.team}">${q.team ? '青' : '赤'}${foe ? '' : '・味方'}</em>` : ''}<span data-cls="${q.cls}" style="cursor:help">${esc(k.name)}${q.cpu ? '・CPU' : ''}</span></span><span>${q.points}pt</span></div>
       <div class="row"><span class="nm">${esc(q.name)}</span><span class="hp">HP <b>${Math.max(0, q.hp)}</b>/${q.maxHp}</span></div>
       <div class="bar"><i style="width:calc(${Math.max(0, q.hp) / q.maxHp * 100}% - 4px)"></i><u style="width:${Math.min(1, q.shield / q.maxHp) * 100}%"></u></div>
-      <div class="st">${st}</div>${tip ? `<div class="tip">${tip}</div>` : ''}</div>`;
+      <div class="st">${st}</div><div class="pv"></div>${tip ? `<div class="tip">${tip}</div>` : ''}</div>`;
   }).join('');
   $('#glows').innerHTML = o.map(i => { const q = G.players[i], [x, y] = seatPos(i);
-    return `<div class="seatglow ${myTurn && needTarget() && q.alive && !blocked(i) ? 'pick' : turn && G.turn === i ? 'turn' : ''}" style="--c:${DB.cls(q.cls).color};left:${x}px;top:${y + 28 * sc}px;opacity:${q.alive || !turn ? '' : .15}"></div>`; }).join('');
+    return `<div class="seatglow ${pickable(i) ? 'pick' : turn && G.turn === i ? 'turn' : ''}" style="--c:${DB.cls(q.cls).color};left:${x}px;top:${y + 28 * sc}px;opacity:${q.alive || !turn ? '' : .15}"></div>`; }).join('');
 
   // 自分
   if (P) {
     const k = DB.cls(P.cls);
     $('#mhd').style.setProperty('--c', k.color);
+    $('#mtm').className = G.mode === 'team' ? 'tm t' + P.team : 'hide'; $('#mtm').textContent = P.team ? '青' : '赤';
     $('#mcls').textContent = k.name; $('#mpt').textContent = P.points + 'pt';
     $('#mnm').innerHTML = esc(P.name) + '<small>あなた</small>';
     $('#mhp').textContent = Math.max(0, P.hp); $('#mmax').textContent = P.maxHp;
@@ -414,8 +468,44 @@ function renderBattle(prevPhase) {
   // ログ
   $('#lg').innerHTML = G.log.slice(-5).map(l => `<li>${esc(l)}</li>`).join('');
   renderHand(P, myTurn);
-  $('#hint').classList.toggle('on', myTurn && needTarget());
+  const sc0 = selCard(), sup = !!sc0 && G.mode === 'team' && DB.supportable(sc0) && others().some(pickable);
+  $('#hint').textContent = sup ? '味方の名札をクリックでその人に。もう一度カードで自分に' : '狙う相手をクリック（Escでやめる）';
+  $('#hint').classList.toggle('on', myTurn && (needTarget() || sup));
+  renderPreview();
   effects(prevPhase);
+}
+
+// ---------------- ダメージの予告 ----------------
+// 選んでいるカード（なければカーソルを合わせているカード）で、相手のHPがいくつ減るかを名札に出す
+function renderPreview() {
+  const G = A.G, me = myIndex(), P = G && G.players[me];
+  document.querySelectorAll('.plate').forEach(el => {
+    const i = +el.dataset.i, q = G && G.players[i], b = el.querySelector('.pv'); if (!b) return;
+    b.className = 'pv'; b.innerHTML = '';
+    if (!P || !q || G.phase !== 'turn' || G.turn !== me || !q.alive || !isFoe(G, me, i)) return;
+    const c = DB.get(P.hand[A.sel >= 0 ? A.sel : A.hov]); if (!c || c.unplayable || !DB.hits(c) || (DB.targeted(c) && blocked(i))) return;
+    const v = previewDamage(P, q, c); if (!v) return;
+    const kill = v.min >= q.hp, rng = v.min === v.max ? v.min : `${v.min}〜${v.max}`;
+    b.className = 'pv on' + (kill ? ' kill' : v.max === 0 ? ' zero' : '');
+    b.innerHTML = v.evade ? 'かわされる' : `${v.max === 0 ? '0' : '-' + rng}${kill ? '<small>たおせる！</small>' : v.max === 0 && v.rawMax > 0 ? '<small>盾で防がれる</small>' : c.target === 'random' && others().filter(j => G.players[j].alive && isFoe(G, me, j)).length > 1 ? '<small>当たれば</small>' : ''}`;
+  });
+}
+// ---------------- スタンプ ----------------
+$('#stampBox').innerHTML = STAMPS.map((s, k) => `<button class="btn grey" data-st="${k}">${esc(s)}</button>`).join('');
+$('#stampBtn').onclick = () => $('#stampBox').classList.toggle('hide');
+$('#stampBox').addEventListener('click', e => { const b = e.target.closest('[data-st]'); if (!b) return; act({ kind: 'stamp', card: +b.dataset.st }); $('#stampBox').classList.add('hide'); });
+const bubbles = {};
+function bubble(i, txt) {
+  const mine = i === myIndex(), [x, y] = seatPos(i), d = document.createElement('div');
+  if (bubbles[i]) bubbles[i].remove();
+  d.className = 'bubble' + (mine ? ' mine' : ''); d.textContent = txt;
+  d.style.cssText = mine ? 'left:200px;top:575px' : `left:${x}px;top:${Math.max(200, y - 150)}px`;
+  stage.append(d); bubbles[i] = d; setTimeout(() => { d.remove(); if (bubbles[i] === d) delete bubbles[i]; }, 2800);
+}
+function socialFx() {
+  const G = A.G, first = A.stampNo === undefined;
+  for (const s of G.stamps || []) if (!first && s.no > A.stampNo && G.phase === 'turn') { bubble(s.i, STAMPS[s.s]); sfx('click'); }
+  A.stampNo = G.stampNo || 0;
 }
 
 function cardHTML(id, k) {
@@ -453,12 +543,13 @@ function clickCard(k) {
   if (c.cost > P.mp) return toast('MPが足りません');
   if (A.sel === k) { if (!DB.targeted(c)) { A.sel = -1; act({ kind: 'play', card: k, cardId: id, target: -1 }); } return; }
   A.sel = k; handSig = ''; render(A.phase);
-  if (!DB.targeted(c)) toast('もう一度クリックで使う');
+  if (!DB.targeted(c) && !(G.mode === 'team' && DB.supportable(c))) toast('もう一度クリックで使う');
 }
 function clickSeat(i) {
-  if (!needTarget()) return;
+  if (!needTarget() && !pickable(i)) return;
   const q = A.G.players[i]; if (!q || !q.alive) return;
-  if (blocked(i)) return toast('同じ相手は連続で狙えません');
+  if (needTarget() && !isFoe(A.G, myIndex(), i)) return toast('味方は攻撃できません');
+  if (needTarget() && blocked(i)) return toast('同じ相手は連続で狙えません');
   const P = A.G.players[myIndex()], k = A.sel; A.sel = -1;
   act({ kind: 'play', card: k, cardId: P.hand[k], target: i });
 }
@@ -485,13 +576,13 @@ addEventListener('keydown', e => {
 });
 // カードの説明
 $('#hand').addEventListener('mouseover', e => {
-  const el = e.target.closest('.card'), tip = $('#tip'); if (!el) { tip.style.opacity = 0; return; }
+  const el = e.target.closest('.card'), tip = $('#tip'), hv = el ? +el.dataset.k : -1; if (hv !== A.hov) { A.hov = hv; renderPreview(); } if (!el) { tip.style.opacity = 0; return; }
   const c = DB.get(el.dataset.id); if (!c) return;
   const r = el.getBoundingClientRect(), sr = stage.getBoundingClientRect(), k = sr.width / 1600, kw = DB.keywords(c);
   tip.innerHTML = `<b>${esc(c.name)}</b>　MP${c.cost}<br>${esc(DB.describe(c))}${cardEffectHelpHTML(c)}${kw ? `<div class="k">${kw}</div><div class="h">${DB.keywordHelp}</div>` : ''}<div class="h">${DB.targeted(c) ? 'クリック → 狙う相手の名札をクリック' : 'もう一度クリックで使う'}</div>`;
   tip.style.left = `${Math.min(1240, Math.max(10, (r.left - sr.left) / k - 70))}px`; tip.style.top = '400px'; tip.style.opacity = 1;
 });
-$('#hand').addEventListener('mouseleave', () => $('#tip').style.opacity = 0);
+$('#hand').addEventListener('mouseleave', () => { $('#tip').style.opacity = 0; A.hov = -1; renderPreview(); });
 // ロビーの初期デッキ・報酬の選択肢とデッキ・デッキ表示のカードにも説明ツールチップ
 function showTipFor(el) {
   const tip = $('#tip'), c = DB.get(el.dataset.id); if (!c) { tip.style.opacity = 0; return; }
@@ -503,7 +594,7 @@ function showTipFor(el) {
   tip.style.opacity = 1;
 }
 let tipEl = null;
-['#lobby', '#draft', '#reward', '#deckView'].forEach(s => {
+['#lobby', '#draft', '#reward', '#deckView', '#codex'].forEach(s => {
   const box = $(s);
   box.addEventListener('mouseover', e => { const el = e.target.closest('.card'); if (el === tipEl) return; tipEl = el; if (el) showTipFor(el); else $('#tip').style.opacity = 0; });
   box.addEventListener('mouseleave', () => { tipEl = null; $('#tip').style.opacity = 0; });
@@ -562,6 +653,7 @@ let toastT; function toast(t) { const el = $('#toast'); el.textContent = t; el.c
 
 function effects(prevPhase) {
   const G = A.G, me = myIndex();
+  socialFx();
   let justPlayedHeal = false, hitCard = null;
   // 使われたカード
   if (G.phase === 'turn' && G.shownNo !== A.shownNo && G.shownCard) {
@@ -576,7 +668,7 @@ function effects(prevPhase) {
         else if (c.id === 'potion' || c.id === 'n_elixir' || c.rarity === 'brew' || (c.heal || 0) > 0 || (c.cleanseN || 0) > 0 || c.cleanse) { justPlayedHeal = true; sfx('potion'); showFx('heal', G.shownBy); }
       }
       for (const j of G.shownTargets || []) slash(plateHit(G.shownBy), plateHit(j), col);
-      for (const f of G.fx || []) { if (f.t === 'jackpot') { sfx('jackpot'); big(`大当たり！ ×${f.mult}`); showFx('jackpot', G.shownBy); } if (f.t === 'miss') big('ハズレ…'); if (f.t === 'crit') { sfx('crit'); big('会心！'); showFx('crit', G.shownBy); } }
+      for (const f of G.fx || []) { if (f.t === 'jackpot') { sfx('jackpot'); big(`大当たり！ ×${f.mult}`); showFx('jackpot', G.shownBy); } if (f.t === 'miss') big('ハズレ…'); if (f.t === 'crit') { sfx('crit'); big('会心！'); showFx('crit', G.shownBy); } if (f.t === 'evade') { const [x, y] = plateHit(f.i); pop(x, y - 30, 'かわした！', '#a5d8ff', 0, true); sfx('buff'); } if (f.t === 'bounty') { setTimeout(() => big(G.mode === 'team' ? '賞金首を討ち取った！' : '賞金首！ ポイント+1'), 700); sfx('jackpot'); } }
     }
   }
   A.shownNo = G.shownNo;
@@ -600,6 +692,8 @@ function effects(prevPhase) {
       if (p.vuln > b.vuln) list.push(['脆弱', '#e599f7']);
       if (p.weak > b.weak || p.vuln > b.vuln) { sfx('debuff'); showFx('debuff', i); }
       if (p.str > b.str || p.thorns > b.thorns) { sfx('buff'); showFx('buff', i); }
+      if (p.evade > b.evade) { list.push(['変わり身', '#a5d8ff']); sfx('buff'); showFx('buff', i); }
+      if (p.bounty && !b.bounty) { list.push(['賞金首！', '#ffd43b']); sfx('debuff'); showFx('debuff', i); }
       if (p.str > b.str) list.push(['筋力+' + (p.str - b.str), '#ffa94d']);
       if (p.thorns > b.thorns) list.push(['棘+' + (p.thorns - b.thorns), '#dee2e6']);
       if (b.alive && !p.alive) { list.push(['脱落', '#adb5bd']); burst(x, y, ['#6b5b4b', '#c9b79c'], 50, 4); }
@@ -610,11 +704,11 @@ function effects(prevPhase) {
   if (G.phase === 'turn' && prevPhase && prevPhase !== 'turn') { big(`第${G.round}戦 開始！`); }
   if (G.phase === 'turn' && prevPhase && A.lastTurn !== G.turnNo) sfx('turn');
   if (prevPhase === 'turn' && (G.phase === 'matchend' || G.phase === 'reward' || G.phase === 'over')) {
-    const w = G.players.find(p => p.rank === 1); big(w ? `${w.name} の勝ち！` : '試合終了'); sfx('end');
+    const w = G.players.find(p => p.rank === 1); big(!w ? '試合終了' : `${G.mode === 'team' ? TEAM_NAME[G.winTeam] : w.name} の勝ち！`); sfx('end');
     burst(800, 380, ['#ff5c8a', '#ffd43b', '#4c8dff', '#69db7c'], 160, 14);
   }
   A.lastTurn = G.turnNo;
-  A.snaps = {}; for (const p of G.players) A.snaps[p.id] = { hp: p.hp, shield: p.shield, burn: p.burn, poison: p.poison, weak: p.weak, vuln: p.vuln, str: p.str, thorns: p.thorns, alive: p.alive };
+  A.snaps = {}; for (const p of G.players) A.snaps[p.id] = { hp: p.hp, shield: p.shield, burn: p.burn, poison: p.poison, weak: p.weak, vuln: p.vuln, str: p.str, thorns: p.thorns, evade: p.evade, bounty: p.bounty, alive: p.alive };
 }
 
 // ---------------- 試合終了の確認画面 ----------------
@@ -622,9 +716,10 @@ function renderMatchEnd() {
   const G = A.G, P = G.players[myIndex()];
   const w = G.players.find(q => q.rank === 1);
   $('#meTitle').textContent = `第${G.round}戦 終了！`;
-  $('#meWinner').textContent = w ? `勝者：${w.name}` : '';
+  const team = G.mode === 'team', mv = team && G.players[G.mvp];
+  $('#meWinner').textContent = team ? `${TEAM_NAME[G.winTeam]}の勝ち！　MVP：${mv ? mv.name : ''}` : w ? `勝者：${w.name}` : '';
   $('#meSub').textContent = G.round >= G.rounds ? `全${G.rounds}戦が終わりました。順位とポイントを確認したら、最終結果へ進みましょう` : '順位とポイントを確認したら、ボタンを押して報酬へ進みましょう。全員が押すと進みます';
-  $('#meRank').innerHTML = G.players.slice().sort((a, b) => a.rank - b.rank).map(q => `<li>${q.rank}位　${q.id === A.me.id ? `<span style="color:#ff8fab">${esc(q.name)}</span>` : esc(q.name)}　<b>+${q.lastGain}</b>（計${q.points}pt）　${q.readyNext ? '<span style="color:#69db7c;font-weight:800">✓</span>' : '<span style="color:var(--t1);font-size:17px">確認中…</span>'}</li>`).join('');
+  $('#meRank').innerHTML = G.players.slice().sort((a, b) => a.rank - b.rank).map(q => `<li>${G.mode === 'team' ? `<em class="tm t${q.team}">${q.team ? '青' : '赤'}</em>` : q.rank + '位'}　${q.id === A.me.id ? `<span style="color:#ff8fab">${esc(q.name)}</span>` : esc(q.name)}　<b>+${q.lastGain}</b>${q.bonusPt ? `<b> 賞金首+${q.bonusPt}</b>` : ''}（計${q.points}pt）　${q.readyNext ? '<span style="color:#69db7c;font-weight:800">✓</span>' : '<span style="color:var(--t1);font-size:17px">確認中…</span>'}</li>`).join('');
   const btn = $('#meReady');
   btn.textContent = G.round >= G.rounds ? '結果へ進む' : '報酬へ進む';
   btn.disabled = !P || !!P.readyNext;
@@ -649,7 +744,7 @@ $('#draft').addEventListener('click', e => { const el = e.target.closest('[data-
 function renderReward() {
   const G = A.G, P = G.players[myIndex()];
   $('#rtitle').textContent = `第${G.round}戦の結果`;
-  $('#rrank').innerHTML = G.players.slice().sort((a, b) => a.rank - b.rank).map(q => `<li>${q.rank}位　${q.id === A.me.id ? `<span style="color:#ff8fab">${esc(q.name)}</span>` : esc(q.name)}　<b>+${q.lastGain}</b>（計${q.points}pt）${q.picked ? ' ✓' : ''}</li>`).join('');
+  $('#rrank').innerHTML = G.players.slice().sort((a, b) => a.rank - b.rank).map(q => `<li>${G.mode === 'team' ? `<em class="tm t${q.team}">${q.team ? '青' : '赤'}</em>` : q.rank + '位'}　${q.id === A.me.id ? `<span style="color:#ff8fab">${esc(q.name)}</span>` : esc(q.name)}　<b>+${q.lastGain}</b>${q.bonusPt ? `<b> 賞金首+${q.bonusPt}</b>` : ''}（計${q.points}pt）${q.picked ? ' ✓' : ''}</li>`).join('');
   const box = $('#rbody');
   if (!P) { box.innerHTML = '<div class="wait">観戦中</div>'; return; }
   if (P.picked) { box.innerHTML = `<div class="wait">デッキを整えました。<br>ほかの人を待っています…（${G.players.filter(q => q.picked).length}/${G.players.length}）</div>`; return; }
@@ -698,8 +793,9 @@ $('#rbody').addEventListener('click', e => {
 // ---------------- 最終結果 ----------------
 function renderFinal() {
   const G = A.G, w = G.players[G.winner];
-  $('#ftitle').textContent = w ? `優勝は ${w.name}！` : 'ゲーム終了';
-  $('#frank').innerHTML = G.players.slice().sort((a, b) => b.points - a.points || a.rank - b.rank).map((q, k) => `<li>${k + 1}位　${q.id === A.me.id ? `<span style="color:#ff8fab">${esc(q.name)}</span>` : esc(q.name)}　<b style="color:var(--gold)">${q.points}pt</b>　<small style="color:var(--t1)">${esc(DB.cls(q.cls).name)}</small></li>`).join('');
+  const team = G.mode === 'team';
+  $('#ftitle').textContent = team ? `優勝は ${TEAM_NAME[G.winTeam]}！` : w ? `優勝は ${w.name}！` : 'ゲーム終了';
+  $('#frank').innerHTML = G.players.slice().sort((a, b) => b.points - a.points || a.rank - b.rank).map((q, k) => `<li>${team ? `<em class="tm t${q.team}">${q.team ? '青' : '赤'}</em>` : `${k + 1}位`}　${q.id === A.me.id ? `<span style="color:#ff8fab">${esc(q.name)}</span>` : esc(q.name)}　<b style="color:var(--gold)">${q.points}pt</b>　<small style="color:var(--t1)">${esc(DB.cls(q.cls).name)}</small></li>`).join('');
   $('#fbtns').innerHTML = (A.host ? '<button class="btn pink" id="fAgain">もう一度あそぶ</button>' : '<div class="sub" style="align-self:center">ホストが次のゲームを準備します</div>') + '<button class="btn" id="fTitle">タイトルへ</button>';
 }
 $('#fbtns').addEventListener('click', e => {
@@ -857,18 +953,21 @@ $('#logClose').onclick = () => $('#logView').classList.add('hide');
 $('#hintBtn').onclick = () => {
   const G = A.G, me = myIndex(), P = G && G.players[me];
   if (!P || G.phase !== 'turn' || G.turn !== me) return toast('あなたのターンのときに使えます');
-  const foes = G.players.filter((q, j) => j !== me && q.alive).length;
+  const foes = G.players.filter((q, j) => isFoe(G, me, j) && q.alive).length;
   let best = -1, bs = 0;
   P.hand.forEach((id, k) => {
     const c = DB.get(id); if (!c || c.unplayable || c.cost > P.mp) return;
     const m = c.target === 'all' ? Math.max(1, foes) : 1;
     let s = 0;
-    if (DB.hits(c)) { const avg = c.bodySlam ? P.shield : c.rollMax > 0 ? (N2(c.damage) + c.rollMax) / 2 : N2(c.damage); s += avg * c.hits * m; }
+    if (DB.hits(c)) { const avg = avgBase(P, c); s += avg * c.hits * m; }
     s += N2(c.burn) * 3 * m + N2(c.poison) * 2 * m + N2(c.weak) * 2 * m + N2(c.vuln) * 2 * m + N2(c.junk) * 2 * m + N2(c.steal) * 3;
     s += N2(c.shield) * .8 + N2(c.thorns) * 1.5 + N2(c.str) * 4 + N2(c.draw) * 3 + N2(c.mp) * 2 + N2(c.createN) * 4;
     if (N2(c.heal) > 0) s += Math.min(c.heal, P.maxHp - P.hp) * 1.1;
     const cureN = N2(c.cleanseN) || (c.cleanse ? 99 : 0);
     if (cureN > 0) s += Math.min(cureN, (P.burn > 0) + (P.poison > 0) + (P.weak > 0) + (P.vuln > 0)) * 5;
+    if (c.shift > 0 && ((P.burn > 0) + (P.poison > 0) + (P.weak > 0) + (P.vuln > 0)) > 0) s += 7;
+    if (c.bounty) s += 3;
+    if (c.evade > 0 && !P.evade) s += 6;
     s -= c.cost * .3;
     if (s > bs) { bs = s; best = k; }
   });

@@ -6,11 +6,15 @@ const N = v => v || 0;
 function newPlayer(id, name, cls, cpu) {
   return { id, name, cls, cpu: !!cpu, hp: 0, maxHp: 0, mp: 0, maxMp: 0, drawN: 5, shield: 0, burn: 0, burnStacks: [], poison: 0, regen: 0, str: 0,
     weak: 0, vuln: 0, thorns: 0, lucky: 0, rigged: false, turnsTaken: 0, diaryUsed: false, saveUsed: false,
-    deck: [], pile: [], hand: [], discard: [], exhaust: [], relics: [], choices: [], relicChoices: [], draftChoices: [], draftPicked: false, step: '', ap: 0, adds: 0, champBuff: '', bonusUpgrade: false, combo: 0, doubleNext: false, stolen: [],
+    deck: [], pile: [], hand: [], discard: [], exhaust: [], relics: [], choices: [], relicChoices: [], draftChoices: [], draftPicked: false, step: '', ap: 0, adds: 0, champBuff: '', bonusUpgrade: false, team: 0, evade: 0, bounty: false, took: 0, dmg: 0, bonusPt: 0, apBonus: 0, stampAt: 0, combo: 0, doubleNext: false, stolen: [],
     alive: true, picked: false, readyNext: false, deathOrder: -1, points: 0, lastGain: 0, rank: 0, hitCount: 0 };
 }
 const has = (p, r) => p.relics.includes(r);
 const isP = (p, passive) => DB.cls(p.cls).passive === passive;
+// 敵かどうか（チーム戦では同じチームは敵ではない）
+const isFoe = (g, i, j) => i !== j && !(g.mode === 'team' && g.players[i].team === g.players[j].team);
+const TEAM_NAME = ['赤チーム', '青チーム'];
+const STAMPS = ['やったな！', 'ナイス！', '助けて〜', 'うそでしょ!?', 'ごめんね', 'ありがとう', '次はお前だ', 'まだまだ！'];
 const debuffs = p => (p.burn > 0) + (p.poison > 0) + (p.weak > 0) + (p.vuln > 0);
 // 火傷は「つけた回ごとに残りターンが別々」：各スタックは {n: 火傷の数, t: 残りターン}
 const burnTotal = p => (p.burnStacks || []).reduce((s, x) => s + x.n, 0);
@@ -19,7 +23,7 @@ function shuffle(a) { const l = a.slice(); for (let i = l.length - 1; i > 0; i--
 // 続けて同じ相手を狙えるか（全体・ランダムは制限なし、残り2人なら制限なし）
 function targetBlocked(g, attacker, target) {
   if (!g || target < 0 || target !== g.lastTarget) return false;
-  return g.players.filter(p => p.alive).length > 2;
+  return g.players.filter((p, j) => p.alive && isFoe(g, attacker, j)).length > 1;
 }
 function luckChance(p, c) {
   let ch = N(c.luck);
@@ -60,9 +64,22 @@ function hitDamage(att, t, c, base) {
 }
 function roll(p, c, rig) {
   if (c.bodySlam) return p.shield;
+  if (c.revenge > 0) return Math.floor(N(p.took) * c.revenge);
   if (!(c.rollMax > 0)) return N(c.damage);
   const lo = Math.min(N(c.damage) + (has(p, 'gold_dice') ? 2 : 0), c.rollMax);
   return rig ? c.rollMax : lo + rand(c.rollMax - lo + 1);
+}
+
+// 平均の威力（CPUの判断用）
+const avgBase = (p, c) => c.bodySlam || c.revenge > 0 ? roll(p, c) : c.rollMax > 0 ? Math.floor((N(c.damage) + c.rollMax) / 2) : N(c.damage);
+// ダメージの予告：会心・大当たり・回避はふくめない。{min,max} は盾を引いたあとにHPが減る量、raw は盾を引く前
+function previewDamage(p, t, c) {
+  if (!DB.hits(c)) return null;
+  const lo = c.rollMax > 0 && !c.bodySlam ? (p.rigged ? c.rollMax : Math.min(N(c.damage) + (has(p, 'gold_dice') ? 2 : 0), c.rollMax)) : roll(p, c), hi = c.rollMax > 0 && !c.bodySlam ? c.rollMax : lo;
+  const att = Object.assign({}, p, { combo: N(p.combo) + 1 }), m = p.doubleNext ? 2 : 1;
+  const sum = b => hitDamage(att, t, c, b * m) * c.hits, a = sum(lo), b = sum(hi);
+  if (t.evade > 0) return { min: 0, max: 0, rawMin: 0, rawMax: 0, evade: true };
+  return { min: Math.max(0, a - t.shield), max: Math.max(0, b - t.shield), rawMin: a, rawMax: b };
 }
 
 class Engine {
@@ -73,8 +90,11 @@ class Engine {
   // ---------------- ロビー ----------------
   newLobby(id, name) {
     this.G = { phase: 'lobby', players: [newPlayer(id, name, DB.classes[0].id)], round: 0, rounds: 0, turn: -1, turnNo: 0, deaths: 0, winner: -1,
-      lastTarget: -1, shownBy: -1, shownNo: 0, shownCard: '', shownTargets: [], shownHist: [], log: [], timeLeft: 0, version: 0, cpuLevel: 'normal', turnLimit: 0, matchCount: 0 };
+      lastTarget: -1, shownBy: -1, shownNo: 0, shownCard: '', shownTargets: [], shownHist: [], log: [], timeLeft: 0, version: 0, cpuLevel: 'normal', turnLimit: 0, matchCount: 0, mode: 'solo', winTeam: -1, mvp: -1, stamps: [], stampNo: 0 };
   }
+  // 人数の少ないチームに入れる
+  autoTeam(p) { const n = t => this.G.players.filter(q => q !== p && q.team === t).length; p.team = n(0) <= n(1) ? 0 : 1; }
+  teamsOk() { const G = this.G; return G.mode !== 'team' || (G.players.length >= 4 && G.players.filter(p => p.team === 0).length * 2 === G.players.length); }
   join(id, name) {
     const G = this.G;
     const ex = G.players.find(p => p.id === id);
@@ -84,7 +104,8 @@ class Engine {
       return true;
     }
     if (G.phase !== 'lobby' || G.players.length >= 10) return false;
-    G.players.push(newPlayer(id, name, DB.classes[rand(DB.classes.length)].id));
+    const np = newPlayer(id, name, DB.classes[rand(DB.classes.length)].id);
+    G.players.push(np); this.autoTeam(np);
     return true;
   }
   leave(id) {
@@ -99,7 +120,8 @@ class Engine {
     if (G.phase !== 'lobby' || G.players.length >= 10) return false;
     const used = new Set(G.players.map(p => p.name));
     const n = CPU_NAMES.find(x => !used.has(x)) || 'CPU';
-    G.players.push(newPlayer('cpu' + (10000 + rand(89999)), n, DB.classes[rand(DB.classes.length)].id, true));
+    const np = newPlayer('cpu' + (10000 + rand(89999)), n, DB.classes[rand(DB.classes.length)].id, true);
+    G.players.push(np); this.autoTeam(np);
     return true;
   }
   removeCpu() {
@@ -111,13 +133,19 @@ class Engine {
   backToLobby() {
     const old = this.G;
     this.newLobby(old.players[0].id, old.players[0].name);
-    this.G.players = old.players.filter(q => !q.cpu || q.id.startsWith('cpu')).map(q => newPlayer(q.id, q.name, q.cls, q.cpu));
+    this.G.players = old.players.filter(q => !q.cpu || q.id.startsWith('cpu')).map(q => Object.assign(newPlayer(q.id, q.name, q.cls, q.cpu), { team: q.team || 0 }));
+    Object.assign(this.G, { mode: old.mode || 'solo', cpuLevel: old.cpuLevel, turnLimit: old.turnLimit, matchCount: old.matchCount, stampNo: old.stampNo || 0 });
     this.G.version = old.version;
   }
 
   // ---------------- 連戦の流れ ----------------
   startRun() {
     const G = this.G;
+    if (G.mode === 'team') {
+      // 赤と青が交互にターンになるように並べる（先頭の人＝ホストは動かさない）
+      const t0 = G.players[0].team, a = G.players.filter(p => p.team === t0), b = G.players.filter(p => p.team !== t0), o = [];
+      a.forEach((p, k) => { o.push(p); if (b[k]) o.push(b[k]); }); G.players = o;
+    }
     G.round = 1; G.rounds = G.matchCount ? G.matchCount : Math.max(1, this.R.rounds); G.log = [];
     for (const p of G.players) { p.deck = DB.cls(p.cls).starter.filter(id => DB.get(id)); p.relics = []; p.points = 0; p.champBuff = ''; }
     this.log(`ゲーム開始！ 全${G.rounds}戦`);
@@ -152,7 +180,7 @@ class Engine {
       p.drawN = k.draw + (has(p, 'alarm') ? 1 : 0);
       Object.assign(p, { mp: 0, shield: 0, burn: 0, burnStacks: [], poison: 0, regen: 0, weak: 0, vuln: 0, lucky: 0, rigged: false,
         turnsTaken: 0, diaryUsed: false, saveUsed: false, alive: true, deathOrder: -1, lastGain: 0, rank: 0,
-        hand: [], discard: [], exhaust: [], choices: [], relicChoices: [], picked: false, step: '', ap: 0, adds: 0, bonusUpgrade: false, stolen: [], hitCount: 0 });
+        hand: [], discard: [], exhaust: [], choices: [], relicChoices: [], picked: false, step: '', ap: 0, adds: 0, bonusUpgrade: false, stolen: [], hitCount: 0, evade: 0, bounty: false, took: 0, dmg: 0, bonusPt: 0, apBonus: 0 });
       p.str = (has(p, 'war_vow') ? 1 : 0) + (has(p, 'war_drum') ? 1 : 0) + (p.champBuff === 'champ_str' ? 1 : 0);
       // 倍増の護符：毎試合、最初に使うカードの効果2倍
       p.doubleNext = has(p, 'double_charm');
@@ -162,7 +190,7 @@ class Engine {
       p.pile = s.filter(id => DB.get(id)?.innate).concat(s.filter(id => !DB.get(id)?.innate));
     }
     // 黒い手袋: 相手の山札に迷惑をまぜる
-    G.players.forEach((p, i) => { if (has(p, 'black_glove')) G.players.forEach((q, j) => { if (j !== i) q.pile.splice(rand(q.pile.length + 1), 0, 'junk'); }); });
+    G.players.forEach((p, i) => { if (has(p, 'black_glove')) G.players.forEach((q, j) => { if (isFoe(G, i, j)) q.pile.splice(rand(q.pile.length + 1), 0, 'junk'); }); });
     Object.assign(G, { deaths: 0, turnNo: 0, shownCard: '', shownTargets: [], shownHist: [], lastTarget: -1 });
     this.log(`―― 第${G.round}戦 開始 ――`);
     this.beginTurn((G.round - 1) % n);
@@ -229,11 +257,15 @@ class Engine {
     if (!p.alive || p.hp > 0) return;
     if (has(p, 'charm_bag') && !p.saveUsed) { p.saveUsed = true; p.hp = 1; this.log(`${p.name} はお守り袋でHP1で耐えた！`); return; }
     this.returnStolen(p);
-    p.hp = 0; p.alive = false; p.deathOrder = this.G.deaths++;
+    p.hp = 0; p.alive = false; p.deathOrder = this.G.deaths++; p.evade = 0;
     p.discard.push(...p.hand); p.hand = []; p.shield = 0; this.cleanse(p); p.regen = 0;
     this.log(`${p.name} は倒れた`);
   }
-  checkMatchEnd() { if (this.G.players.filter(p => p.alive).length > 1) return false; this.endMatch(); return true; }
+  checkMatchEnd() {
+    const G = this.G, al = G.players.filter(p => p.alive);
+    if (G.mode === 'team' ? new Set(al.map(p => p.team)).size > 1 : al.length > 1) return false;
+    this.endMatch(); return true;
+  }
 
   // 試合終了までの残りターン数（今のターンを含む。無制限なら-1）
   turnsLeft() {
@@ -274,6 +306,7 @@ class Engine {
     this.draw(p, p.drawN + (first && has(p, 'bookmark') ? 2 : 0));
     // バフは試合中ずっと保持し、試合終了時（endMatch）で消す。最初のターンだけの効果は first で判定する
     if (first && p.champBuff) { const b = DB.champBuff(p.champBuff); if (b) this.log(`${p.name} の覇者のバフ「${b.name}」が効いている`); }
+    if (p.champBuff === 'champ_wisdom') this.draw(p, 1);
     if (has(p, 'lucky_bell') && rand(100) < 25) { this.draw(p, 1); this.log(`${p.name} の福鈴が鳴った（1枚引く）`); }
     if (has(p, 'test_belt') && Math.random() < 0.1) this.brew(p, 1); // 試験管ベルト：毎ターン10%の確率で薬を1つ作る
     const pc = this.R.potionChance * (isP(p, 'potionPlus') ? 2 : 1);
@@ -287,7 +320,7 @@ class Engine {
   canPlayAny(i) {
     const G = this.G, p = G.players[i];
     if (!p || !p.alive) return false;
-    const others = G.players.map((q, j) => j).filter(j => j !== i && G.players[j].alive);
+    const others = G.players.map((q, j) => j).filter(j => isFoe(G, i, j) && G.players[j].alive);
     for (const id of p.hand) {
       const c = DB.get(id);
       if (!c || c.unplayable || c.cost > p.mp) continue;
@@ -309,6 +342,7 @@ class Engine {
   }
   endTurn() {
     const G = this.G, p = G.players[G.turn], keep = [];
+    p.took = 0; // 仕返し：自分のターンが終わったら数え直す
     this.returnStolen(p);
     for (const id of p.hand) { const c = DB.get(id); if (c?.retain) keep.push(id); else if (c?.ethereal) p.exhaust.push(id); else p.discard.push(id); }
     p.hand = keep;
@@ -318,10 +352,28 @@ class Engine {
   }
   endMatch() {
     const G = this.G, n = G.players.length;
+    if (G.mode === 'team') return this.endTeamMatch();
     const order = [...Array(n).keys()].sort((a, b) => score(G.players[b]) - score(G.players[a]));
     function score(p) { return p.alive ? 1000 + p.hp : p.deathOrder; }
     order.forEach((j, r) => { const p = G.players[j]; p.rank = r + 1; p.lastGain = (n - 1 - r) + (r === 0 ? 1 : 0); p.points += p.lastGain; p.hand = []; p.champBuff = ''; p.readyNext = false; });
     this.log(`第${G.round}戦は ${G.players[order[0]].name} の勝ち！`);
+    this.toMatchEnd();
+  }
+  // チーム戦：残りHPの合計が多いチームの勝ち（相打ちなら最後に倒れた人のチーム）。勝ちチームは全員+1pt
+  endTeamMatch() {
+    const G = this.G, sum = t => G.players.reduce((s, p) => s + (p.team === t && p.alive ? 1000 + p.hp : 0), 0), last = t => Math.max(...G.players.filter(p => p.team === t).map(p => p.deathOrder));
+    const hp = t => G.players.reduce((s, p) => s + (p.team === t && p.alive ? p.hp : 0), 0);
+    const a = hp(0) || sum(0), b = hp(1) || sum(1), w = a !== b ? (a > b ? 0 : 1) : (last(0) > last(1) ? 0 : 1);
+    G.winTeam = w;
+    G.players.forEach(p => { p.rank = p.team === w ? 1 : 2; p.lastGain = p.team === w ? 1 : 0; p.points += p.lastGain; p.hand = []; p.champBuff = ''; p.readyNext = false; });
+    G.mvp = G.players.map((p, j) => j).filter(j => G.players[j].team === w).sort((x, y) => N(G.players[y].dmg) - N(G.players[x].dmg))[0];
+    this.log(`第${G.round}戦は ${TEAM_NAME[w]} の勝ち！（MVP：${G.players[G.mvp].name}）`);
+    this.toMatchEnd();
+  }
+  // 覇者のバフを選べる人：ふつうは1位、チーム戦では勝ちチームのMVP
+  isChamp(j) { const G = this.G; return G.mode === 'team' ? j === G.mvp : G.players[j].rank === 1; }
+  toMatchEnd() {
+    const G = this.G;
     G.turn = -1;
     // すぐ報酬には入らず、「第○戦 終了！」の確認画面をはさむ（全員がボタンを押すか30秒で次へ）
     G.phase = 'matchend';
@@ -335,22 +387,23 @@ class Engine {
     if (G.round >= G.rounds) {
       G.phase = 'over';
       G.winner = [...Array(n).keys()].sort((a, b) => G.players[b].points - G.players[a].points || G.players[a].rank - G.players[b].rank)[0];
-      this.log(`優勝は ${G.players[G.winner].name}！`);
+      if (G.mode === 'team') G.winTeam = G.players[G.winner].team;
+      this.log(`優勝は ${G.mode === 'team' ? TEAM_NAME[G.winTeam] : G.players[G.winner].name}！`);
       return true;
     }
     G.phase = 'reward';
     G.rewardRarity = DB.rollRewardRarity(G.round, G.rounds);
     const relicRound = (this.R.relicRounds || []).includes(G.round) && DB.relics.length > 0;
-    for (const p of G.players) {
+    for (const [j, p] of G.players.entries()) {
       p.choices = DB.rollRewards(p.cls, G.round, G.rounds, this.R.rewardChoices, G.rewardRarity);
       p.relicChoices = relicRound ? DB.rollRelics(p.cls, p.relics, 3) : [];
       p.champBuff = '';
       // 1位だけ覇者のバフを選べる（お守りがある場合はお守り→バフ→カードの順）
-      p.step = p.relicChoices.length ? 'relic' : (p.rank === 1 ? 'champ' : 'card'); p.picked = false; p.ap = this.R.rewardAp || 3; p.adds = 0;
+      p.step = p.relicChoices.length ? 'relic' : (this.isChamp(j) ? 'champ' : 'card'); p.picked = false; p.ap = (this.R.rewardAp || 3) + N(p.apBonus); p.adds = 0;
       // 最下位のご褒美：カード選択のときに、カードの強化を1回だけ無料でできる
-      p.bonusUpgrade = p.rank === G.players.length;
+      p.bonusUpgrade = G.mode === 'team' ? p.rank === 2 : p.rank === G.players.length;
     }
-    const w = G.players.find(p => p.rank === 1);
+    const w = G.players.find((p, j) => this.isChamp(j));
     if (w) this.log(`${w.name} は覇者のバフを選べる！`);
     this.deadline = now() + this.R.rewardSeconds;
     return true;
@@ -361,7 +414,7 @@ class Engine {
     if (p.step === 'relic') {
       if (a.kind !== 'relic' || !(a.card >= 0 && a.card < p.relicChoices.length)) return false;
       const r = DB.relic(p.relicChoices[a.card]); if (!r) return false;
-      p.relics.push(r.id); this.log(`${p.name} はお守り「${r.name}」を手に入れた`); p.step = p.rank === 1 ? 'champ' : 'card';
+      p.relics.push(r.id); this.log(`${p.name} はお守り「${r.name}」を手に入れた`); p.step = this.isChamp(i) ? 'champ' : 'card';
       return true;
     }
     // 覇者のバフ：勝者だけ。行動ポイントは使わない
@@ -403,8 +456,25 @@ class Engine {
     if (att && att !== t && amount > 0) { const dc = (isP(t, 'dodge') ? 15 : 0) + (has(t, 'shadow_cloak') ? 10 : 0); if (dc > 0 && rand(100) < dc) { box.dodged = (box.dodged || 0) + 1; return 0; } }
     const a = Math.min(t.shield, amount);
     t.shield -= a; box.absorbed += a; t.hp -= amount - a;
+    if (att && att !== t) { t.took = N(t.took) + amount - a; att.dmg = N(att.dmg) + amount - a; }
     if (t.thorns > 0 && att && att !== t && att.hp > 0) att.hp -= t.thorns;
     return amount - a;
+  }
+  // 押し付け：自分の悪い状態を1種類（ランダム）、相手に丸ごと移す
+  shiftDebuff(p, t) {
+    const kinds = ['burn', 'poison', 'weak', 'vuln'].filter(k => p[k] > 0);
+    if (!kinds.length) { this.log(`${p.name} には押し付ける悪い状態がなかった`); return; }
+    const k = kinds[rand(kinds.length)], label = { burn: '火傷', poison: '毒', weak: '弱体', vuln: '脆弱' }[k];
+    if (k === 'burn') { t.burnStacks = (t.burnStacks || []).concat(p.burnStacks || []); t.burn = Math.min(this.R.maxBurn, burnTotal(t)); p.burn = 0; p.burnStacks = []; }
+    else { t[k] += p[k]; p[k] = 0; }
+    this.log(`${p.name} は${label}を ${t.name} に押し付けた！`);
+  }
+  stamp1(i, s) {
+    const G = this.G, p = G.players[i], t = Date.now();
+    if (!STAMPS[s] || t - N(p.stampAt) < 1500) return false;
+    p.stampAt = t; G.stampNo = N(G.stampNo) + 1;
+    G.stamps = (G.stamps || []).concat({ no: G.stampNo, i, s }).slice(-8);
+    return true;
   }
   gainShield(p, v) { if (v > 0) p.shield += v + (has(p, 'big_shield') ? 2 : 0); }
 
@@ -413,21 +483,24 @@ class Engine {
     if (!(a.card >= 0 && a.card < p.hand.length) || p.hand[a.card] !== a.cardId) return false;
     const c = DB.get(a.cardId);
     if (!c || c.unplayable || c.cost > p.mp) return false;
-    const others = G.players.map((q, j) => j).filter(j => j !== i && G.players[j].alive);
+    const others = G.players.map((q, j) => j).filter(j => isFoe(G, i, j) && G.players[j].alive);
     const tg = [], single = c.target === 'one' && DB.offensive(c);
     if (DB.offensive(c)) {
       if (c.target === 'all') tg.push(...others);
       else if (c.target === 'random') { if (others.length) tg.push(others[rand(others.length)]); }
       else if (single) { if (!others.includes(a.target) || targetBlocked(G, i, a.target)) return false; tg.push(a.target); }
     }
+    // チーム戦：盾や回復のカードは、狙いに味方を選べばその人に使える
+    const ally = G.mode === 'team' && a.target >= 0 && a.target !== i && DB.supportable(c) && G.players[a.target]?.alive && !isFoe(G, i, a.target) ? G.players[a.target] : null, rc = ally || p;
+    if (ally) tg.length = 0;
     p.hand.splice(a.card, 1);
     (c.exhaust ? p.exhaust : p.discard).push(c.id);
     p.mp -= c.cost;
     if (single) G.lastTarget = a.target;
-    G.shownBy = i; G.shownCard = c.id; G.shownNo++; G.shownTargets = tg.slice(); G.fx = [];
+    G.shownBy = i; G.shownCard = c.id; G.shownNo++; G.shownTargets = ally ? [a.target] : tg.slice(); G.fx = [];
     // 使われたカードの履歴（直近8枚）。状態がまとめて届いて表示が飛んでも、画面側で音を取りこぼさないために残す
     G.shownHist = (G.shownHist || []).concat({ no: G.shownNo, id: c.id, by: i }).slice(-8);
-    this.log(`${p.name} の「${c.name}」` + (tg.length ? ' → ' + tg.map(j => G.players[j].name).join('・') : ''));
+    this.log(`${p.name} の「${c.name}」` + (G.shownTargets.length ? ' → ' + G.shownTargets.map(j => G.players[j].name).join('・') : ''));
 
     // 運まかせ
     const rig = p.rigged && DB.lucky(c);
@@ -456,6 +529,8 @@ class Engine {
       for (const j of misfire ? [i] : tg) {
         const t = G.players[j], box = { absorbed: 0 }, hpBefore = p.hp;
         let total = 0;
+        // 変わり身：次に受ける攻撃カードを1回まるごとかわす
+        if (!misfire && t.evade > 0) { t.evade--; this.log(`${t.name} は変わり身でかわした！`); G.fx.push({ t: 'evade', i: j }); continue; }
         const gr = misfire ? 0 : gangupRed(p, t);
         for (let h = 0; h < c.hits && t.hp > 0; h++) total += this.hurt(misfire ? null : p, t, hitDamage(p, misfire ? null : t, c, roll(p, c, rig) * mult * (crit ? 2 : 1)), box);
         if (!misfire) t.hitCount = (t.hitCount || 0) + 1; // 袋叩き軽減：攻撃された回数を+1（1枚のカードで1回。多段ヒットでも1回だけ数える）
@@ -473,6 +548,8 @@ class Engine {
       if (N(c.poison) > 0) { t.poison += c.poison * mult + dp; this.log(`${t.name} は毒${t.poison}になった`); }
       if (N(c.weak) > 0) { t.weak += c.weak * mult + dp + cat; this.log(`${t.name} は弱体${t.weak}になった`); }
       if (N(c.vuln) > 0) { t.vuln += c.vuln * mult + dp + cat; this.log(`${t.name} は脆弱${t.vuln}になった`); }
+      if (c.shift > 0) this.shiftDebuff(p, t);
+      if (c.bounty) { t.bounty = true; this.log(`${t.name} は賞金首になった！`); }
       if (N(c.junk) > 0) { for (let k = 0; k < c.junk; k++) t.discard.push('junk'); this.log(`${t.name} の捨て札に「迷惑」が${c.junk}枚`); }
       if (N(c.steal) > 0) {
         let got = 0;
@@ -485,16 +562,17 @@ class Engine {
         this.log(got ? `${p.name} は ${t.name} からカードを${got}枚盗んだ` : `${t.name} から盗めるカードがなかった`);
       }
     }
-    if (N(c.shieldMax) > 0) { const lo = Math.min(N(c.shield) + (has(p, 'gold_dice') ? 2 : 0), c.shieldMax); this.gainShield(p, (rig ? c.shieldMax : lo + rand(c.shieldMax - lo + 1)) * mult); }
-    else this.gainShield(p, N(c.shield) * mult);
+    if (N(c.evade) > 0) p.evade = N(p.evade) + c.evade;
+    if (N(c.shieldMax) > 0) { const lo = Math.min(N(c.shield) + (has(p, 'gold_dice') ? 2 : 0), c.shieldMax); this.gainShield(rc, (rig ? c.shieldMax : lo + rand(c.shieldMax - lo + 1)) * mult); }
+    else this.gainShield(rc, N(c.shield) * mult);
     if (N(c.thorns) > 0) p.thorns += c.thorns * mult;
     if (N(c.str) > 0) p.str += c.str * mult;
     // 治療は「悪い状態を cleanseN 種類治す」＋「HP回復」を両方やる（悪い状態がなくても回復する）
     const cureN = N(c.cleanseN) || (c.cleanse ? 99 : 0);
-    if (cureN >= 99) this.cleanse(p);
-    else if (cureN > 0) this.cureTypes(p, cureN);
-    if (N(c.heal) > 0) p.hp = Math.min(p.maxHp, p.hp + this.healAmount(p, c.heal * mult));
-    if (N(c.regen) > 0) p.regen += c.regen * mult;
+    if (cureN >= 99) this.cleanse(rc);
+    else if (cureN > 0) this.cureTypes(rc, cureN);
+    if (N(c.heal) > 0) rc.hp = Math.min(rc.maxHp, rc.hp + this.healAmount(p, c.heal * mult));
+    if (N(c.regen) > 0) rc.regen += c.regen * mult;
     if (N(c.luckBuff) > 0) p.lucky += c.luckBuff;
     if (c.rig) p.rigged = true;
     if (N(c.draw) > 0) this.draw(p, c.draw * mult);
@@ -502,7 +580,16 @@ class Engine {
     if (jackpot && N(c.mpJackpot) > 0) { p.mp += c.mpJackpot; this.log(`${p.name} は大当たりでMP+${c.mpJackpot}`); }
     if (N(c.createN) > 0) this.brew(p, c.createN * mult);
 
-    for (const j of tg) this.kill(G.players[j]);
+    for (const j of tg) {
+      const t = G.players[j], was = t.alive;
+      this.kill(t);
+      if (was && !t.alive && t.bounty) {
+        t.bounty = false;
+        if (G.mode === 'team') { p.apBonus = N(p.apBonus) + 1; this.log(`${p.name} が賞金首を倒した！ 次の報酬で行動ポイント+1`); }
+        else { p.points++; p.bonusPt = N(p.bonusPt) + 1; this.log(`${p.name} が賞金首を倒した！ ポイント+1`); }
+        G.fx.push({ t: 'bounty', i });
+      }
+    }
     this.kill(p);
     if (this.checkMatchEnd()) return true;
     if (!p.alive) { this.beginTurn(this.next(i)); return true; }
@@ -519,6 +606,10 @@ class Engine {
       case 'turnlimit': if (G.phase === 'lobby' && [8, 12, 16, 20, -1].includes(a.card)) { G.turnLimit = a.card; ok = true; } break;
       case 'matchcount': if (G.phase === 'lobby' && Number.isInteger(a.card) && a.card >= 1 && a.card <= 10) { G.matchCount = a.card; ok = true; } break;
       case 'class': if (G.phase === 'lobby' && DB.classes.some(k => k.id === a.cardId)) { G.players[i].cls = a.cardId; ok = true; } break;
+      case 'mode': if (G.phase === 'lobby' && i === 0 && ['solo', 'team'].includes(a.cardId)) { G.mode = a.cardId; G.players.forEach((p, j) => { p.team = j % 2; }); ok = true; } break;
+      // チームの変更：自分のぶん。ホストは全員ぶん変えられる
+      case 'team': { const j = a.target >= 0 && i === 0 ? a.target : i; if (G.phase === 'lobby' && G.mode === 'team' && G.players[j]) { G.players[j].team = G.players[j].team ? 0 : 1; ok = true; } break; }
+      case 'stamp': ok = G.phase === 'turn' && this.stamp1(i, a.card); break;
       case 'draft': ok = this.draft(i, a); break;
       case 'relic': case 'champ': case 'addcard': case 'upgrade': case 'remove': case 'skip': ok = this.reward(i, a); break;
       case 'play': ok = G.phase === 'turn' && G.turn === i && G.players[i].alive && this.play(i, a); break;
@@ -605,7 +696,7 @@ class Engine {
 
   cpuStep(i) {
     const G = this.G, p = G.players[i];
-    const others = G.players.map((q, j) => j).filter(j => j !== i && G.players[j].alive);
+    const others = G.players.map((q, j) => j).filter(j => isFoe(G, i, j) && G.players[j].alive);
     if (!others.length) { this.act(i, { kind: 'end' }); return; }
     let allowed = others.filter(j => !targetBlocked(G, i, j));
     if (!allowed.length) allowed = others;
@@ -620,7 +711,7 @@ class Engine {
       const m = c.target === 'all' ? others.length : 1;
       const lm = 1 + (N(c.luck) > 0 ? luckChance(p, c) / 100 * (Math.max(2, N(c.jackpot)) - 1) : 0);
       let s = 0;
-      if (DB.hits(c)) { const avg = c.bodySlam ? p.shield : c.rollMax > 0 ? Math.floor((N(c.damage) + c.rollMax) / 2) : N(c.damage); s += hitDamage(p, wt, c, avg) * c.hits * m * lm * (1 - N(c.backfire) / 100 * 2); }
+      if (DB.hits(c)) { const avg = avgBase(p, c); s += hitDamage(p, wt, c, avg) * c.hits * m * lm * (1 - N(c.backfire) / 100 * 2); }
       s += N(c.burn) * 2.5 * m + N(c.poison) * 1.5 * m + N(c.weak) * 1.5 * m + N(c.vuln) * 2 * m + N(c.junk) * 1.5 * m + N(c.steal) * 3;
       if (N(c.shield) > 0 || N(c.shieldMax) > 0) s += (N(c.shield) + N(c.shieldMax)) / (N(c.shieldMax) > 0 ? 2 : 1) * (low ? 1.2 : 0.6) * lm;
       s += N(c.thorns) * 1.5 + N(c.str) * 4;
@@ -632,7 +723,11 @@ class Engine {
       if (N(c.luckBuff) > 0 || c.rig) s += 4;
       if (N(c.selfDamage) > 0) s -= p.hp <= c.selfDamage + 4 ? 100 : c.selfDamage * 0.6;
       s -= N(c.selfVuln) * 1.5;
+      if (c.shift > 0) s += debuffs(p) > 0 ? 7 : 0;
+      if (c.bounty) s += wt.bounty ? 0 : 3;
+      if (c.evade > 0) s += p.evade > 0 ? 1 : 6;
       if (c.bodySlam && p.shield === 0) s = 0;
+      if (c.revenge > 0 && !(p.took > 0)) s = 0;
       s -= c.cost * 0.3;
       if (s > bestScore) { bestScore = s; best = k; }
     });
@@ -641,7 +736,7 @@ class Engine {
     let t = -1;
     if (DB.targeted(cd)) {
       // とどめを刺せる相手がいればそちらを優先、なければ1位を狙う
-      const avg = cd.bodySlam ? p.shield : cd.rollMax > 0 ? Math.floor((N(cd.damage) + cd.rollMax) / 2) : N(cd.damage);
+      const avg = avgBase(p, cd);
       t = allowed.find(j => (G.players[j].hp + G.players[j].shield) <= hitDamage(p, G.players[j], cd, avg)) ?? leader;
       const rc = lvl === 'easy' ? 0.6 : lvl === 'hard' ? 0 : 0.3; if (Math.random() < rc) t = allowed[rand(allowed.length)];
     }

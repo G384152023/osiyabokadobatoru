@@ -17,9 +17,11 @@ const DB = {
   },
 
   // 判定まわり
-  hits: c => (c.damage > 0) || !!c.bodySlam || (c.rollMax > 0) || (c.perDebuff > 0) || (c.perBurn > 0) || (c.perPoison > 0),
-  offensive(c) { return this.hits(c) || c.burn > 0 || c.poison > 0 || c.weak > 0 || c.vuln > 0 || c.junk > 0 || c.steal > 0; },
+  hits: c => (c.damage > 0) || !!c.bodySlam || (c.rollMax > 0) || (c.perDebuff > 0) || (c.revenge > 0) || (c.perBurn > 0) || (c.perPoison > 0),
+  offensive(c) { return this.hits(c) || c.burn > 0 || c.poison > 0 || c.weak > 0 || c.vuln > 0 || c.junk > 0 || c.steal > 0 || c.shift > 0 || !!c.bounty; },
   lucky: c => c.luck > 0 || c.rollMax > 0 || c.shieldMax > 0 || c.backfire > 0,
+  // チーム戦で味方にも使えるカード（盾・回復・再生・浄化だけのもの）
+  supportable(c) { return !!c && c.target === 'self' && !this.offensive(c) && (c.shield > 0 || c.shieldMax > 0 || c.heal > 0 || c.regen > 0 || c.cleanseN > 0 || !!c.cleanse); },
   targeted(c) { return c.target === 'one' && this.offensive(c); },
 
   // "xxx+" は強化版。初めて使うときに作って覚えておく
@@ -53,7 +55,7 @@ const DB = {
     if (n('luck') > 0) { c.luck = Math.min(90, c.luck + 15); any = true; }
     if (n('backfire') > 0) { c.backfire = Math.max(0, c.backfire - 15); any = true; }
     if (n('luckBuff') > 0) { c.luckBuff += 2; any = true; }
-    if (c.bodySlam) { c.cost = Math.max(0, c.cost - 1); any = true; }
+    if (c.bodySlam || c.revenge) { c.cost = Math.max(0, c.cost - 1); any = true; }
     if (n('shield') > 0 && !n('shieldMax')) { c.shield += c.cls === 'knight' ? Math.max(2, Math.floor(c.shield * 0.35)) : Math.max(3, Math.round(c.shield * 0.35)); any = true; } // 騎士の盾は強化の伸びを抑える（基本-1・強化版-2に合わせる）
     if (n('burn') > 0) { c.burn++; any = true; }
     if (n('heal') > 0) { c.heal += Math.max(3, Math.floor(c.heal / 3)); any = true; }
@@ -78,6 +80,7 @@ const DB = {
   champBuffs: [
     { id: 'champ_str', name: '勝者の闘志', desc: '次の試合中、攻撃力+1（筋力+1）', icon: 'muscle' },
     { id: 'champ_guard', name: '勝者の守り', desc: '次の試合、3ターンに1回、ターン開始時に盾+5', icon: 'shield' },
+    { id: 'champ_wisdom', name: '勝者の知恵', desc: '次の試合、毎ターン、カードを1枚多く引く', icon: 'cards' },
     { id: 'champ_spring', name: '勝者の泉', desc: '次の試合、3ターンに1回MP+1回復', icon: 'drop' },
   ],
   champBuff(id) { return this.champBuffs.find(b => b.id === id) || null; },
@@ -140,6 +143,8 @@ const DB = {
   // 表示用の文字
   typeName(c) {
     if (c.unplayable) return '状態';
+    if (c.shift > 0 || c.bounty) return '妨害';
+    if (c.evade > 0) return '防御';
     if (this.hits(c)) return c.target === 'all' ? '全体攻撃' : '攻撃';
     if (c.burn > 0 || c.poison > 0 || c.weak > 0 || c.vuln > 0 || c.junk > 0 || c.steal > 0) return '妨害';
     if (c.shield > 0 || c.shieldMax > 0 || c.thorns > 0) return '防御';
@@ -151,6 +156,10 @@ const DB = {
   powerText(c) {
     if (c.unplayable) return '×';
     if (c.bodySlam) return '盾';
+    if (c.revenge > 0) return '返';
+    if (c.shift > 0) return '移';
+    if (c.bounty) return '印';
+    if (c.evade > 0) return '避';
     if (c.rollMax > 0) return `${c.damage || 0}~${c.rollMax}` + (c.hits > 1 ? `×${c.hits}` : '');
     if (c.perDebuff > 0 && !c.damage) return '呪';
     if (c.perBurn > 0) return '火×' + c.perBurn;
@@ -182,6 +191,10 @@ const DB = {
     if (c.text) return c.text;
     const p = [], who = c.target === 'all' ? '相手全員' : c.target === 'random' ? 'ランダムな相手' : '相手';
     if (c.selfDamage > 0) p.push(`自分に${c.selfDamage}ダメージ`);
+    if (c.revenge > 0) p.push('前の自分のターンのあとに受けたダメージを、そのまま相手に返す');
+    if (c.shift > 0) p.push('自分の悪い状態を1種類、相手に移す');
+    if (c.bounty) p.push('相手に印をつける。カードで倒した人はポイント+1');
+    if (c.evade > 0) p.push('次に受ける攻撃カードを1回かわす');
     if (c.bodySlam) p.push(`${who}に自分のシールドと同じダメージ`);
     if (c.rollMax > 0) p.push(`${who}に${c.damage || 0}〜${c.rollMax}のランダムダメージ` + (c.hits > 1 ? `を${c.hits}回` : ''));
     else if (c.damage > 0) p.push(`${who}に${c.damage}ダメージ` + (c.hits > 1 ? `を${c.hits}回` : ''));
@@ -224,6 +237,10 @@ const DB = {
   iconKey(c) {
     if (c.icon) return c.icon;
     if (c.unplayable) return 'junk';
+    if (c.revenge > 0) return 'swords';
+    if (c.shift > 0) return 'hand';
+    if (c.bounty) return 'coin';
+    if (c.evade > 0) return 'shoe';
     if (c.bodySlam) return 'shield';
     if (c.steal > 0) return 'hand';
     if (c.createN > 0) return 'potion';

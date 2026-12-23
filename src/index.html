@@ -90,6 +90,27 @@ h2{margin:0}
 .plate.dead{filter:grayscale(1) brightness(.6)}
 .plate .tip{position:absolute;left:0;right:0;bottom:-26px;text-align:center;font-size:14px;font-weight:800;color:#74c0fc;text-shadow:0 2px 4px #000;white-space:nowrap}
 .plate .shk{animation:shk .35s}
+/* チームの色・ダメージの予告・吹き出し */
+.tm{display:inline-block;font-style:normal;font-family:inherit;font-weight:800;color:#fff;border:0;border-radius:8px;padding:0 8px;margin-right:6px;font-size:.85em;line-height:1.6}
+.tm.t0{background:#e03131}.tm.t1{background:#1c6fe0}button.tm{cursor:pointer;font-size:17px;padding:2px 12px}button.tm:disabled{cursor:default;opacity:.85}
+.plate.tm0{border-color:#ff6b6b}.plate.tm1{border-color:#5c9dff}.plate.tm0.turn,.plate.tm1.turn{border-color:var(--gold)}.plate.tm0.pick,.plate.tm1.pick{border-color:#fff}
+.pv{display:none}
+.pv.on{display:block;position:absolute;right:-16px;top:-26px;z-index:3;padding:2px 14px;border-radius:14px;font-size:30px;font-weight:800;line-height:1.25;text-align:center;white-space:nowrap;color:#fff;background:#c2185b;border:3px solid #fff;box-shadow:0 6px 16px rgba(0,0,0,.6);pointer-events:none}
+.pv small{display:block;font-size:13px;line-height:1.3}
+.pv.zero{background:#4a5170;font-size:22px}.pv.kill{background:#e8a317;color:#2b1500}
+.bubble{position:absolute;z-index:40;transform:translate(-50%,-100%);padding:8px 20px;border-radius:20px;background:#fff;color:#1b1f3b;font-size:26px;font-weight:800;white-space:nowrap;border:3px solid #1b1f3b;box-shadow:0 8px 20px rgba(0,0,0,.5);pointer-events:none;animation:bub 2.8s both}
+.bubble::after{content:"";position:absolute;left:50%;bottom:-11px;width:16px;height:16px;margin-left:-8px;background:#fff;border:solid #1b1f3b;border-width:0 3px 3px 0;transform:rotate(45deg)}
+@keyframes bub{0%{opacity:0;transform:translate(-50%,-80%) scale(.4)}8%{opacity:1;transform:translate(-50%,-104%) scale(1.12)}14%{transform:translate(-50%,-100%) scale(1)}85%{opacity:1}100%{opacity:0}}
+#stampBox{position:absolute;z-index:40;left:24px;top:130px;width:330px;padding:12px;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#stampBox .btn{font-size:17px;padding:6px 4px;min-height:46px}
+#cxTabs{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 10px}
+#cxTabs .btn{font-size:17px;padding:6px 14px;min-height:44px;--c:color-mix(in srgb,var(--k) 30%,#161a33)}
+#cxTabs .btn.on{--c:var(--k);box-shadow:0 0 0 3px #fff8}
+#codex .deckgrid{height:540px;max-height:540px;align-content:start}
+.cxrelics{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;height:540px;overflow:auto;align-content:start;padding:6px}
+.cxr{display:flex;gap:12px;align-items:center;padding:12px 14px;border-radius:14px;background:rgba(0,0,0,.28)}
+.cxr svg{width:42px;height:42px;fill:var(--gold);flex:none}.cxr b{display:block;font-size:19px;color:var(--gold)}.cxr span{font-size:15px;line-height:1.45;display:block}
+#stampBox.hide{display:none}
 </style>
 <div id="glows"></div><div id="plates"></div>
 
@@ -132,7 +153,7 @@ h2{margin:0}
  <div id="banner" class="glass"><h1 id="bt"></h1><p id="bs"></p><div id="timer"><i id="ti"></i></div></div>
  <div id="log" class="glass"><h2>ログ</h2><ol id="lg"></ol></div>
  <div id="relics"></div>
- <div id="me" class="glass"><div class="hd" id="mhd"><span id="mcls" style="cursor:help"></span><span id="mpt"></span></div>
+ <div id="me" class="glass"><div class="hd" id="mhd"><span><em id="mtm"></em><span id="mcls" style="cursor:help"></span></span><span id="mpt"></span></div>
   <div class="row"><span class="nm" id="mnm"></span><span class="hp">HP <b id="mhp"></b>/<span id="mmax"></span></span></div>
   <div class="bar"><i id="mbar"></i><u id="msh" style="width:0"></u></div>
   <div id="mp"></div><div id="mst"></div><div class="pile" id="pile"></div></div>
@@ -141,7 +162,10 @@ h2{margin:0}
  <div id="tools" style="position:absolute;z-index:6;left:24px;top:78px;display:flex;gap:8px">
   <button id="hintBtn" class="btn green" style="font-size:16px;padding:6px 14px;min-height:44px">ヒント</button>
   <button id="logBtn" class="btn grey" style="font-size:16px;padding:6px 14px;min-height:44px">ログ</button>
+  <button id="stampBtn" class="btn pink" style="font-size:16px;padding:6px 14px;min-height:44px">スタンプ</button>
+  <button data-codex class="btn grey" style="font-size:16px;padding:6px 14px;min-height:44px">図鑑</button>
  </div>
+  <div id="stampBox" class="glass hide"></div>
  <div id="hint">狙う相手をクリック（Escでやめる）</div>
 </div>
 <div id="sndTools" style="position:absolute;z-index:6;right:124px;top:20px;display:flex;gap:8px">
@@ -267,14 +291,14 @@ h2{margin:0}
  <label class="fld"><span>なまえ</span><input id="name" maxlength="10" placeholder="なまえを入れてね"></label>
  <label class="fld"><span>部屋コード（参加するときだけ）</span><input id="room" maxlength="12" placeholder="例: 4821"></label>
  <div class="btns"><button class="btn pink" id="bHost">部屋を作る</button><button class="btn blue" id="bJoin">部屋に入る</button><button class="btn" id="bCpu">CPUと練習</button></div>
- <div class="btns"><button class="btn grey" id="bHelp" style="min-width:0;height:54px;font-size:19px">遊び方</button></div>
+ <div class="btns"><button class="btn grey" id="bHelp" style="min-width:0;height:54px;font-size:19px">遊び方</button><button class="btn grey" data-codex style="min-width:0;height:54px;font-size:19px">カード図鑑</button></div>
  <div id="msg"></div>
 </div>
 <div id="lobby" class="glass modal hide">
  <div class="top"></div>
  <div class="head"><div><h2 id="ltitle">ロビー</h2><div class="sub" id="lsub"></div></div><div style="text-align:right" id="codebox"><div class="sub">部屋コード</div><div id="code"></div><button class="btn" id="bCopy" style="font-size:16px;padding:6px 16px">コードをコピー</button></div></div>
  <div class="cols">
-  <div><div class="sub">参加している人</div><ul class="plist" id="plist"></ul>
+  <div><div id="modeBox" style="margin-bottom:12px"><div class="sub">あそびかた</div><div class="btns" id="modeBtns" style="justify-content:flex-start;margin-top:6px"><button class="btn" data-m="solo" style="min-width:0;height:50px;font-size:19px">個人戦</button><button class="btn" data-m="team" style="min-width:0;height:50px;font-size:19px">チーム戦</button><button data-codex class="btn grey" style="min-width:0;height:50px;font-size:17px">図鑑</button></div><div class="sub" id="modeNote" style="font-size:15px;margin-top:6px"></div></div><div class="sub">参加している人</div><ul class="plist" id="plist"></ul>
    <div class="btns" id="hostBtns" style="justify-content:flex-start"><button class="btn" id="bAdd" style="min-width:0;height:54px;font-size:19px">CPUを追加</button><button class="btn" id="bDel" style="min-width:0;height:54px;font-size:19px">CPUを外す</button></div>
    <div id="diffBox" style="margin-top:16px"><div class="sub">CPUの強さ（練習モード）</div><div class="btns" id="diffBtns" style="justify-content:flex-start"><button class="btn" data-d="easy" style="min-width:0;height:54px;font-size:19px">やさしい</button><button class="btn" data-d="normal" style="min-width:0;height:54px;font-size:19px">ふつう</button><button class="btn" data-d="hard" style="min-width:0;height:54px;font-size:19px">つよい</button></div></div>
    <div id="turnBox" style="margin-top:16px"><div class="sub">試合の長さ（1人のターン数）</div><div class="btns" id="turnBtns" style="justify-content:flex-start"><button class="btn" data-t="8" style="min-width:0;height:54px;font-size:19px">8ターン</button><button class="btn" data-t="12" style="min-width:0;height:54px;font-size:19px">12ターン</button><button class="btn" data-t="16" style="min-width:0;height:54px;font-size:19px">16ターン</button><button class="btn" data-t="20" style="min-width:0;height:54px;font-size:19px">20ターン</button><button class="btn" data-t="-1" style="min-width:0;height:54px;font-size:19px">無制限</button></div></div>
@@ -317,6 +341,8 @@ h2{margin:0}
  <p><b>爽快システム：</b>HPは試合ごとに大きくなります（第1戦は50前後）。1戦ごとの増え方は職業ごとに違います：戦士+30・騎士+35・盗賊+27・僧侶+30・魔法使い+25・錬金術師+30・呪術師+27・遊び人+30・忍者+30。最終戦のHPは戦士170・騎士194・盗賊152・僧侶172・魔法使い142・錬金術師166・呪術師152・遊び人166・忍者166になります。攻撃力は試合が進んでも変わりません。強くなるのは、報酬でもらうカードや強化、コンボだけです。同じターンに攻撃カードを続けて使うとコンボが上がり、2枚目は+30%、3枚目は+60%…最大+150%までダメージアップ（名札にコンボ数が出ます）。攻撃には10%の確率で会心（ダメージ2倍）があり、運のいいカードや遊び人はもっと出やすくなります。相手に悪い状態（火傷・毒・弱体・脆弱）が3種類以上ついていると、その相手へのダメージは1.5倍になります。デバフを重ねてからコンボで殴ると、とんでもない数字が出ます。</p>
  <p><b>試合のあと：</b>試合が終わると「第○戦 終了！」の画面が出て、勝者と順位・ポイントを確認できます。全員が「報酬へ進む」ボタンを押すと報酬に進みます（CPUは自動で押し、30秒たっても自動で進みます）。カード追加フェーズでは選択肢が6枚出て、レア度はその回は全員・全選択肢で同じです。行動ポイントは3回分あり、カードの追加（最大2枚）・強化（強化済みのカードはできません）・破棄（デッキは開始時の10枚より少なくできません）を組み合わせて使えます。その試合の最下位の人にはご褒美があり、カード選択のときに強化を1回だけ無料でできます（行動ポイントは使いません）。2戦目と4戦目のあとは、お守りも1つ選べます。その試合の1位は、さらに「覇者のバフ」を3つの中から1つ選べます（行動ポイントは使いません）。バフは次の試合だけ効いて、試合が終わると消えます：勝者の闘志＝試合中ずっと攻撃力+1（筋力+1）／勝者の守り＝3ターンに1回、ターン開始時に盾+5／勝者の泉＝3ターンに1回MP+1回復。お守りがある回は、お守り→バフ→カードの順に選びます。</p>
  <p><b>試合の長さ：</b>ロビーで「試合の長さ（1人のターン数）」を8・12・16・20・無制限から選べます（初期値は12、ホストが選びます）。無制限を選ぶと試合はターン数では終わらず、誰かが勝つまで続きます。それ以外では、試合が長引くと選んだターン数×人数で試合が終わり、残りHPで順位を決めます。火傷は、つけた回ごとに残りターンが別々で、1回分は3ターン続きます（あとから付けた火傷は長く残ります）。治すときは全部消えます。泉（魔力の泉・勝者の泉）は3ターンに1回MP+1で、名札や自分のパネルに「泉あと○」と次の発動までのターン数が出ます。</p>
+ <p><b>チーム戦：</b>ロビーで「チーム戦」を選ぶと、赤と青に分かれて戦います（4人から、同じ人数）。味方は攻撃できません。盾・回復のカードは、選んでから味方の名札をクリックするとその人に使えます。相手チームを全員倒せば勝ちで、勝ったチーム全員に1ポイント。覇者のバフは、勝ったチームでいちばんダメージを与えた人（MVP）が選びます。</p>
+ <p><b>ダメージの予告：</b>攻撃カードを選ぶ（またはカーソルを合わせる）と、相手の名札にHPがいくつ減るかが出ます。会心と大当たりはふくまれません。</p>
  <p><b>ヒント：</b>対戦中の左上「ヒント」で、いまおすすめのカードを教えてもらえます。「ログ」で対戦ログを全部読めます。</p>
  <p><b>ホストが抜けても：</b>ホストが抜けると、次の人が自動でホストを引き継いでゲームは続きます。抜けた人の席はCPUが代わりに動かします。抜けた人が同じ部屋コードで入り直すと、自分の席に戻れます（試合中のみ）。</p>
  <p><b>操作：</b>カードは数字キー（1〜0）でも選べます。Spaceでターン終了、Escで選択をやめます。対戦中左上のボタンで効果音のオン／オフ（🔊／🔇）ができます。カードにカーソルを合わせると、そのカードが付ける状態異常・バフの意味も出ます。相手の名札や自分のパネルにカーソルを合わせると、その人についている効果の一覧と説明が出ます。職業名にカーソルを合わせると、その職業のパッシブの説明が出ます。効果の説明は、名札や自分のパネルにカーソルを合わせると一覧で見られます。盾・火傷・毒・攻撃・回復・調薬・会心・大当たりでは大きなエフェクト画像も出ます（自分のときは画面の真ん中に大きく、ほかの人のときはその人の名札のところに）。</p>
@@ -333,6 +359,11 @@ h2{margin:0}
  <div class="deckgrid" id="discardGrid" style="max-height:300px"></div>
  <h3 style="margin:18px 0 2px;font-size:23px;color:var(--gold)">廃棄（この試合ではもう使えないカード）</h3>
  <div class="deckgrid" id="exhaustGrid" style="max-height:300px"></div>
+</div>
+<div id="codex" class="glass modal hide" style="width:1400px">
+ <div class="top"></div>
+ <div style="display:flex;justify-content:space-between;align-items:center"><h2 style="margin:0">カード図鑑</h2><div style="display:flex;gap:10px"><button class="btn green" id="cxUp"></button><button class="btn" id="cxClose">閉じる</button></div></div>
+ <div id="cxTabs"></div><div class="sub" id="cxInfo" style="margin-bottom:6px"></div><div id="cxGrid" class="deckgrid"></div>
 </div>
 <div id="logView" class="glass modal hide" style="width:900px;max-height:820px;overflow:auto">
  <div class="top"></div>

@@ -516,9 +516,16 @@ const DB = {
 
   // ドラフト（第1戦の前）：自分の職業か共通のコモン／アンコモンから4枚。初期カード（rarity=starter）は含まない
   rollDraft(cls) {
-    const pool = this.cards.filter(c => ['common', 'uncommon'].includes(c.rarity) && (c.cls === cls || c.cls === 'neutral')).map(c => c.id);
+    // 1枚ごとに85%で自分の職業から、残りは共通も含めた全体から選ぶ（同じカードは出ない）
+    const pool = this.cards.filter(c => ['common', 'uncommon'].includes(c.rarity) && (c.cls === cls || c.cls === 'neutral'));
     const res = [];
-    while (res.length < 4 && pool.length) res.push(pool.splice(rand(pool.length), 1)[0]);
+    while (res.length < 4) {
+      const cand = pool.filter(c => !res.includes(c.id));
+      if (!cand.length) break;
+      const own = cand.filter(c => c.cls === cls);
+      const from = own.length && Math.random() < 0.85 ? own : cand;
+      res.push(from[rand(from.length)].id);
+    }
     return res;
   },
 

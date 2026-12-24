@@ -16,9 +16,23 @@ const DB = {
     this.relics = (data.relics || []).filter(r => r && r.id);
   },
 
+  // 構え：使うとその試合の間ずっと続く。同じ構えは重ならない
+  stances: {
+    warrior: '攻撃カードを4枚使うたび、筋力+1',
+    knight: 'シールドのカードを使うたび、ランダムな相手に4ダメージ',
+    thief: 'カードを1枚盗むたび、盗んだ相手に毒2',
+    priest: '回復カードを使うたび、回復量の4分の1をランダムな相手にダメージ',
+    mage: '自分がつけた火傷は、時間がたっても消えない',
+    alchemist: '薬を使うたび、相手全員に2ダメージ',
+    hexer: '相手に悪い状態をつけるたび、1種類につきHP1回復',
+    gambler: '大当たりすると、MP+1（1ターンに1回）',
+    ninja: '0コストのカードを使うたび、ランダムな相手に3ダメージ',
+  },
+  whenText: { atk: 'このターンに攻撃していたら', shield: 'シールドが残っていたら', heal: 'このターンに回復していたら', brew: 'このターンに薬を使っていたら', jack: 'このターンに大当たりしていたら', used2: 'このターンに2枚以上使っていたら' },
+
   // 判定まわり
-  hits: c => (c.damage > 0) || !!c.bodySlam || (c.rollMax > 0) || (c.perDebuff > 0) || (c.revenge > 0) || (c.perBurn > 0) || (c.perPoison > 0),
-  offensive(c) { return this.hits(c) || c.burn > 0 || c.poison > 0 || c.weak > 0 || c.vuln > 0 || c.junk > 0 || c.steal > 0 || c.shift > 0 || !!c.bounty; },
+  hits: c => (c.damage > 0) || !!c.bodySlam || (c.rollMax > 0) || (c.perDebuff > 0) || (c.revenge > 0) || (c.shieldPart > 0) || (c.healedPart > 0) || (c.perBurn > 0) || (c.perPoison > 0),
+  offensive(c) { return this.hits(c) || c.burn > 0 || c.poison > 0 || c.weak > 0 || c.vuln > 0 || c.junk > 0 || c.steal > 0 || c.shift > 0 || !!c.bounty || !!c.spread; },
   lucky: c => c.luck > 0 || c.rollMax > 0 || c.shieldMax > 0 || c.backfire > 0,
   // チーム戦で味方にも使えるカード（盾・回復・再生・浄化だけのもの）
   supportable(c) { return !!c && c.target === 'self' && !this.offensive(c) && (c.shield > 0 || c.shieldMax > 0 || c.heal > 0 || c.regen > 0 || c.cleanseN > 0 || !!c.cleanse); },
@@ -143,6 +157,9 @@ const DB = {
   // 表示用の文字
   typeName(c) {
     if (c.unplayable) return '状態';
+    if (c.stance) return '構え';
+    if (c.spread) return this.hits(c) ? '攻撃' : '妨害';
+    if (c.healPerDeb > 0) return '回復';
     if (c.shift > 0 || c.bounty) return '妨害';
     if (c.evade > 0) return '防御';
     if (this.hits(c)) return c.target === 'all' ? '全体攻撃' : '攻撃';
@@ -155,6 +172,11 @@ const DB = {
   },
   powerText(c) {
     if (c.unplayable) return '×';
+    if (c.stance) return '構';
+    if (c.shieldPart > 0) return '盾½';
+    if (c.healedPart > 0) return '癒';
+    if (c.healPerDeb > 0) return '収';
+    if (c.perUsed > 0) return `${c.damage}×?`;
     if (c.bodySlam) return '盾';
     if (c.revenge > 0) return '返';
     if (c.shift > 0) return '移';
@@ -195,11 +217,20 @@ const DB = {
     if (c.shift > 0) p.push('自分の悪い状態を1種類、相手に移す');
     if (c.bounty) p.push('相手に印をつける。カードで倒した人はポイント+1');
     if (c.evade > 0) p.push('次に受ける攻撃カードを1回かわす');
+    if (c.stance) p.push('この試合の間ずっと：' + this.stances[c.stance]);
+    if (c.shieldPart > 0) p.push(`${who}に自分のシールドの半分のダメージ`);
+    if (c.healedPart > 0) p.push(`${who}に、この試合で回復した量の3分の1ダメージ（最大${c.cap}）`);
     if (c.bodySlam) p.push(`${who}に自分のシールドと同じダメージ`);
     if (c.rollMax > 0) p.push(`${who}に${c.damage || 0}〜${c.rollMax}のランダムダメージ` + (c.hits > 1 ? `を${c.hits}回` : ''));
+    else if (c.perUsed > 0) p.push(`${who}に${c.damage}ダメージを、このターンに使ったカードの枚数だけ（最大${c.perUsed}回）`);
     else if (c.damage > 0) p.push(`${who}に${c.damage}ダメージ` + (c.hits > 1 ? `を${c.hits}回` : ''));
+    if (c.perStr > 0) p.push(`筋力1つにつき、さらに+${c.perStr}`);
+    if (c.ifPoison > 0) p.push(`相手が毒なら${c.ifPoison}倍`);
+    if (c.perStolen > 0) p.push(`このターンに盗んだカード1枚につき+${c.perStolen}`);
+    if (c.perBrew > 0) p.push(`この試合で使った薬1つにつき+${c.perBrew}（最大+${c.cap}）`);
+    if (c.perJack > 0) p.push(`この試合の大当たり1回につき+${c.perJack}（最大+${c.cap}）`);
     if (c.perDebuff > 0) p.push(`相手の悪い状態1つにつき+${c.perDebuff}ダメージ`);
-    if (c.perBurn > 0) p.push(`相手の火傷の数×${c.perBurn}ダメージ`);
+    if (c.perBurn > 0) p.push(c.target === 'all' ? `相手全員に、その人の火傷の数×${c.perBurn}ダメージ` : `相手の火傷の数×${c.perBurn}ダメージ`);
     if (c.perPoison > 0) p.push(`相手の毒の数×${c.perPoison}ダメージ`);
     if (c.desperate > 0) p.push(`HP半分以下なら+${c.desperate}`);
     if (c.burn > 0) p.push(`${who}に火傷${c.burn}`);
@@ -208,6 +239,8 @@ const DB = {
     if (c.vuln > 0) p.push(`${who}に脆弱${c.vuln}`);
     if (c.junk > 0) p.push(`${who}の捨て札に「迷惑」を${c.junk}枚`);
     if (c.steal > 0) p.push(`${who}の山札の上から${c.steal}枚盗む（ターンの終わりに返す）`);
+    if (c.spread) p.push(c.spread === 'burn' ? 'その火傷を、ほかの相手全員にもつける' : 'その毒の半分を、ほかの相手全員にもつける');
+    if (c.healPerDeb > 0) p.push(`相手全員についている悪い状態1種類につき、HP${c.healPerDeb}回復`);
     if (c.selfVuln > 0) p.push(`自分も脆弱${c.selfVuln}`);
     if (c.shieldMax > 0) p.push(`シールド${c.shield || 0}〜${c.shieldMax}（ランダム）`);
     else if (c.shield > 0) p.push(`シールド${c.shield}`);
@@ -226,17 +259,24 @@ const DB = {
     if (c.mpJackpot > 0) p.push(`大当たりでMP+${c.mpJackpot}`);
     if (c.luck > 0) p.push(`${c.luck}%で大当たり（効果×${Math.max(2, c.jackpot || 0)}）`);
     if (c.backfire > 0) p.push(`${c.backfire}%でハズレ（自分に当たる）`);
+    if (c.when) { const t = c.then, x = []; if (t.shield) x.push(`シールドさらに+${t.shield}`); if (t.createN) x.push(`薬をさらに${t.createN}つ作る`); if (t.draw) x.push(`${t.draw}枚引く`); if (t.mp) x.push(`MP+${t.mp}`); p.push(this.whenText[c.when] + '、' + x.join('・')); }
     return p.join('・');
   },
   keywords(c) {
     const k = [];
-    if (c.innate) k.push('先手'); if (c.retain) k.push('保留'); if (c.exhaust) k.push('廃棄'); if (c.ethereal) k.push('消滅');
+    if (c.stance) k.push('構え'); if (c.innate) k.push('先手'); if (c.retain) k.push('保留'); if (c.exhaust) k.push('廃棄'); if (c.ethereal) k.push('消滅');
     return k.join('　');
   },
-  keywordHelp: '先手: 試合の最初の手札に必ず来る／保留: ターンが終わっても手札に残る／廃棄: 使うとこの試合では消える／消滅: 使わずにターンが終わると消える',
+  keywordHelp: '構え: 使うとその試合の間ずっと効く。同じ構えは重ならない／先手: 試合の最初の手札に必ず来る／保留: ターンが終わっても手札に残る／廃棄: 使うとこの試合では消える／消滅: 使わずにターンが終わると消える',
   iconKey(c) {
     if (c.icon) return c.icon;
     if (c.unplayable) return 'junk';
+    if (c.stance) return 'star';
+    if (c.shieldPart > 0) return 'shield';
+    if (c.healedPart > 0) return 'cross';
+    if (c.healPerDeb > 0) return 'heart';
+    if (c.perUsed > 0) return 'swords';
+    if (c.spread === 'curse') return 'skull';
     if (c.revenge > 0) return 'swords';
     if (c.shift > 0) return 'hand';
     if (c.bounty) return 'coin';

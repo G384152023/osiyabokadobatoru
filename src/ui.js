@@ -312,6 +312,7 @@ const STATUS_HELP = {
 };
 // 効果の説明文（袋叩き軽減は今の軽減%を差し込む）
 function effectText(p, x) {
+  if (x.startsWith('stance:')) { const s = x.slice(7); return `${STANCE_NAME(s)}：この試合の間ずっと、${DB.stances[s]}`; }
   if (x === 'gangup') return STATUS_HELP.gangup.replace('袋叩き軽減', `袋叩き軽減 -${Math.min(30, (p.hitCount || 0) * 10)}%`);
   return STATUS_HELP[x];
 }
@@ -342,6 +343,7 @@ function cardEffectHelpHTML(c) {
 function playerEffectKeys(p) {
   if (!p) return [];
   const k = [];
+  for (const x of p.stances || []) k.push('stance:' + x);
   if (p.shield) k.push('shield');
   if (p.burn) k.push('burn');
   if (p.poison) k.push('poison');
@@ -389,10 +391,12 @@ function showPlayerTip(el, pl) {
   tip.style.top = `${y - th - 10 >= 6 ? y - th - 10 : Math.min(892 - th, y + r.height / k + 10)}px`;
   tip.style.opacity = 1;
 }
+const STANCE_NAME = x => (DB.cards.find(c => c.stance === x) || {}).name || '構え';
 function statusChips(p) {
   const s = [];
   if (p.bounty) s.push(['賞金首', '#ffd43b', STATUS_HELP.bounty]);
   if (p.evade) s.push(['変わり身' + (p.evade > 1 ? p.evade : ''), '#a5d8ff', STATUS_HELP.evade]);
+  for (const x of p.stances || []) s.push([STANCE_NAME(x) + (x === 'warrior' ? ` ${p.atkCnt % 4}/4` : ''), '#1b1f3b', '', 'stc']);
   if (p.shield) s.push(['盾' + p.shield, '#74c0fc', STATUS_HELP.shield]);
   if (p.burn) s.push(['火傷' + p.burn, '#ff922b', STATUS_HELP.burn]);
   if (p.poison) s.push(['毒' + p.poison, '#69db7c', STATUS_HELP.poison]);
@@ -409,7 +413,7 @@ function statusChips(p) {
   if (p.relics && p.relics.includes('mana_ring')) { const rem = ((3 - (p.turnsTaken % 3)) % 3) || 3; s.push(['指輪あと' + rem, '#74c0fc', STATUS_HELP.ring]); }
   if (p.champBuff === 'champ_guard') { const rem = ((3 - (p.turnsTaken % 3)) % 3) || 3; s.push(['守りあと' + rem, '#74c0fc', STATUS_HELP.guard]); }
   if (p.champBuff === 'champ_wisdom') s.push(['知恵', '#74c0fc', STATUS_HELP.wisdom]);
-  return s.map(([t, c]) => `<span class="chip" style="color:${c}">${t}</span>`).join('');
+  return s.map(([t, c, , k]) => `<span class="chip ${k || ''}" style="color:${c}">${t}</span>`).join('');
 }
 
 // 残りターン数は状態Gだけで計算する（参加者側にはエンジンがないため）。計算式はエンジンの turnsLeft() と同じ
@@ -521,9 +525,19 @@ function cardHTML(id, k) {
   ${k != null && k < 10 ? `<div class="key">${(k + 1) % 10}</div>` : ''}</div>`;
 }
 let handSig = '';
+// つなぎのカードの条件がそろっているか（そろっていたら手札で光らせる）
+function linked(P, c) {
+  const G = A.G, me = myIndex();
+  if (c.when) return condOn(P, c);
+  if (c.ifPoison) return G.players.some((q, j) => q.alive && isFoe(G, me, j) && q.poison > 0);
+  if (c.perStolen) return (P.stolen || []).length > 0;
+  if (c.perUsed) return (P.used || 0) >= 2;
+  if (c.perStr) return P.str >= 2;
+  return false;
+}
 function renderHand(P, myTurn) {
   const hand = A.G.phase === 'turn' && P && P.alive ? P.hand : [];
-  const sig = hand.join(',') + '|' + A.sel + '|' + myTurn + '|' + (P ? P.mp : 0);
+  const sig = hand.join(',') + '|' + A.sel + '|' + myTurn + '|' + (P ? P.mp : 0) + '|' + hand.map(id => { const c = DB.get(id); return c && myTurn && linked(P, c) ? 1 : 0; }).join('');
   if (sig === handSig) return; handSig = sig;
   const n = hand.length, mid = (n - 1) / 2, W = 850;
   $('#hand').innerHTML = hand.map((id, k) => cardHTML(id, k)).join('');
@@ -531,7 +545,7 @@ function renderHand(P, myTurn) {
     const d = k - mid, sel = k === A.sel, c = DB.get(hand[k]);
     el.style.left = `${W / 2 + d * Math.min(146, (W - 180) / Math.max(1, n - 1))}px`; el.style.zIndex = sel ? 50 : k;
     el.style.transform = sel ? 'translateY(-70px) scale(1.04)' : `translateY(${d * d * 4}px) rotate(${d * 3}deg) scale(.86)`;
-    if (!myTurn || !c || c.unplayable || c.cost > P.mp) el.classList.add('no');
+    if (!myTurn || !c || c.unplayable || c.cost > P.mp) el.classList.add('no'); else if (linked(P, c)) el.classList.add('link');
     if (sel) el.classList.add('sel');
   });
 }
@@ -541,9 +555,11 @@ function clickCard(k) {
   const id = P.hand[k], c = DB.get(id); if (!c) return;
   if (c.unplayable) return toast('このカードは使えません');
   if (c.cost > P.mp) return toast('MPが足りません');
+  if (c.stance && inStance(P, c.stance) && A.sel !== k) toast('この構えにはもう入っています（重なりません）');
+  const dupStance = c.stance && inStance(P, c.stance);
   if (A.sel === k) { if (!DB.targeted(c)) { A.sel = -1; act({ kind: 'play', card: k, cardId: id, target: -1 }); } return; }
   A.sel = k; handSig = ''; render(A.phase);
-  if (!DB.targeted(c) && !(G.mode === 'team' && DB.supportable(c))) toast('もう一度クリックで使う');
+  if (!dupStance && !DB.targeted(c) && !(G.mode === 'team' && DB.supportable(c))) toast('もう一度クリックで使う');
 }
 function clickSeat(i) {
   if (!needTarget() && !pickable(i)) return;
@@ -668,7 +684,7 @@ function effects(prevPhase) {
         else if (c.id === 'potion' || c.id === 'n_elixir' || c.rarity === 'brew' || (c.heal || 0) > 0 || (c.cleanseN || 0) > 0 || c.cleanse) { justPlayedHeal = true; sfx('potion'); showFx('heal', G.shownBy); }
       }
       for (const j of G.shownTargets || []) slash(plateHit(G.shownBy), plateHit(j), col);
-      for (const f of G.fx || []) { if (f.t === 'jackpot') { sfx('jackpot'); big(`大当たり！ ×${f.mult}`); showFx('jackpot', G.shownBy); } if (f.t === 'miss') big('ハズレ…'); if (f.t === 'crit') { sfx('crit'); big('会心！'); showFx('crit', G.shownBy); } if (f.t === 'evade') { const [x, y] = plateHit(f.i); pop(x, y - 30, 'かわした！', '#a5d8ff', 0, true); sfx('buff'); } if (f.t === 'bounty') { setTimeout(() => big(G.mode === 'team' ? '賞金首を討ち取った！' : '賞金首！ ポイント+1'), 700); sfx('jackpot'); } }
+      for (const f of G.fx || []) { if (f.t === 'jackpot') { sfx('jackpot'); big(`大当たり！ ×${f.mult}`); showFx('jackpot', G.shownBy); } if (f.t === 'miss') big('ハズレ…'); if (f.t === 'crit') { sfx('crit'); big('会心！'); showFx('crit', G.shownBy); } if (f.t === 'stance') { sfx('buff'); big(c ? c.name + '！' : '構え！'); showFx('buff', G.shownBy); } if (f.t === 'evade') { const [x, y] = plateHit(f.i); pop(x, y - 30, 'かわした！', '#a5d8ff', 0, true); sfx('buff'); } if (f.t === 'bounty') { setTimeout(() => big(G.mode === 'team' ? '賞金首を討ち取った！' : '賞金首！ ポイント+1'), 700); sfx('jackpot'); } }
     }
   }
   A.shownNo = G.shownNo;
@@ -881,13 +897,13 @@ function cardSound(c) {
   if (c.burn > 0 || c.perBurn > 0) return 'fire';
   if (c.poison > 0 || c.perPoison > 0) return 'poison';
   if (c.createN > 0) return 'brew';
-  if (c.damage > 0 || c.bodySlam || c.perDebuff > 0) {
+  if (DB.hits(c)) {
     if (c.cls === 'neutral' && c.name.includes('爆')) return 'fire';
     const k = { warrior: 'sword', knight: 'sword', thief: 'dagger', mage: 'magic', priest: 'holy', alchemist: 'flask', hexer: 'curse', gambler: 'coin', ninja: 'shuriken' }[c.cls]; if (k) return k;
   }
   if (c.heal > 0 || c.cleanseN > 0 || c.cleanse || c.regen > 0) return 'potion';
   if (c.shield > 0) return 'shield';
-  if (c.str > 0 || c.thorns > 0) return 'buff';
+  if (c.stance || c.str > 0 || c.thorns > 0) return 'buff';
   if (c.steal > 0 || c.junk > 0) return 'dagger';
   if (c.luck > 0 || c.jackpot > 0 || c.mpJackpot > 0 || c.rig) return 'coin';
   if (c.mp > 0 || c.draw > 0) return 'draw';
@@ -959,7 +975,7 @@ $('#hintBtn').onclick = () => {
     const c = DB.get(id); if (!c || c.unplayable || c.cost > P.mp) return;
     const m = c.target === 'all' ? Math.max(1, foes) : 1;
     let s = 0;
-    if (DB.hits(c)) { const avg = avgBase(P, c); s += avg * c.hits * m; }
+    if (DB.hits(c)) { const avg = avgBase(P, c); s += avg * hitsOf(P, c, true) * m; }
     s += N2(c.burn) * 3 * m + N2(c.poison) * 2 * m + N2(c.weak) * 2 * m + N2(c.vuln) * 2 * m + N2(c.junk) * 2 * m + N2(c.steal) * 3;
     s += N2(c.shield) * .8 + N2(c.thorns) * 1.5 + N2(c.str) * 4 + N2(c.draw) * 3 + N2(c.mp) * 2 + N2(c.createN) * 4;
     if (N2(c.heal) > 0) s += Math.min(c.heal, P.maxHp - P.hp) * 1.1;
@@ -968,6 +984,9 @@ $('#hintBtn').onclick = () => {
     if (c.shift > 0 && ((P.burn > 0) + (P.poison > 0) + (P.weak > 0) + (P.vuln > 0)) > 0) s += 7;
     if (c.bounty) s += 3;
     if (c.evade > 0 && !P.evade) s += 6;
+    if (c.stance) s = inStance(P, c.stance) ? 0 : 14;
+    if (c.when && condOn(P, c)) s += N2(c.then.draw) * 3 + N2(c.then.mp) * 3 + N2(c.then.shield) + N2(c.then.createN) * 4;
+    if (c.spread) s += 6;
     s -= c.cost * .3;
     if (s > bs) { bs = s; best = k; }
   });

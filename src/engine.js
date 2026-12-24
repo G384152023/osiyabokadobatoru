@@ -6,7 +6,7 @@ const N = v => v || 0;
 function newPlayer(id, name, cls, cpu) {
   return { id, name, cls, cpu: !!cpu, hp: 0, maxHp: 0, mp: 0, maxMp: 0, drawN: 5, shield: 0, burn: 0, burnStacks: [], poison: 0, regen: 0, str: 0,
     weak: 0, vuln: 0, thorns: 0, lucky: 0, rigged: false, turnsTaken: 0, diaryUsed: false, saveUsed: false,
-    deck: [], pile: [], hand: [], discard: [], exhaust: [], relics: [], choices: [], relicChoices: [], draftChoices: [], draftPicked: false, step: '', ap: 0, adds: 0, champBuff: '', bonusUpgrade: false, team: 0, evade: 0, bounty: false, took: 0, dmg: 0, bonusPt: 0, apBonus: 0, stampAt: 0, combo: 0, doubleNext: false, stolen: [],
+    deck: [], pile: [], hand: [], discard: [], exhaust: [], relics: [], choices: [], relicChoices: [], draftChoices: [], draftPicked: false, step: '', ap: 0, adds: 0, champBuff: '', bonusUpgrade: false, team: 0, evade: 0, bounty: false, took: 0, dmg: 0, bonusPt: 0, apBonus: 0, stampAt: 0, stances: [], atkCnt: 0, used: 0, brewTurn: 0, healTurn: 0, jackTurn: 0, jackMp: 0, healed: 0, brewTot: 0, jackTot: 0, combo: 0, doubleNext: false, stolen: [],
     alive: true, picked: false, readyNext: false, deathOrder: -1, points: 0, lastGain: 0, rank: 0, hitCount: 0 };
 }
 const has = (p, r) => p.relics.includes(r);
@@ -15,6 +15,14 @@ const isP = (p, passive) => DB.cls(p.cls).passive === passive;
 const isFoe = (g, i, j) => i !== j && !(g.mode === 'team' && g.players[i].team === g.players[j].team);
 const TEAM_NAME = ['赤チーム', '青チーム'];
 const STAMPS = ['やったな！', 'ナイス！', '助けて〜', 'うそでしょ!?', 'ごめんね', 'ありがとう', '次はお前だ', 'まだまだ！'];
+// 構えがついているか
+const inStance = (p, s) => !!p.stances && p.stances.includes(s);
+// つなぎのカードの条件がそろっているか
+const condOn = (p, c) => { switch (c.when) { case 'atk': return N(p.combo) > 0; case 'shield': return p.shield > 0; case 'heal': return N(p.healTurn) > 0; case 'brew': return N(p.brewTurn) > 0; case 'jack': return N(p.jackTurn) > 0; case 'used2': return N(p.used) >= 2; } return false; };
+// 自分の状態で増えるダメージ
+const dynDamage = (p, c) => N(c.perStr) * Math.max(0, p.str) + N(c.perStolen) * (p.stolen || []).length + Math.min(c.cap || 99, N(c.perBrew) * N(p.brewTot) + N(c.perJack) * N(p.jackTot) + Math.floor(N(c.healedPart) * N(p.healed)));
+// 攻撃の回数（before=使う前に数えるとき）
+const hitsOf = (p, c, before) => c.perUsed > 0 ? Math.max(1, Math.min(c.perUsed, N(p.used) + (before ? 1 : 0))) : c.hits;
 const debuffs = p => (p.burn > 0) + (p.poison > 0) + (p.weak > 0) + (p.vuln > 0);
 // 火傷は「つけた回ごとに残りターンが別々」：各スタックは {n: 火傷の数, t: 残りターン}
 const burnTotal = p => (p.burnStacks || []).reduce((s, x) => s + x.n, 0);
@@ -41,6 +49,7 @@ function gangupRed(att, t) {
 }
 // 1回の攻撃のダメージ（シールドを引く前）
 function hitDamage(att, t, c, base) {
+  if (c.ifPoison > 0 && t && t.poison > 0) base *= c.ifPoison;
   let d = base + (att.hp * 2 <= att.maxHp ? N(c.desperate) : 0) + att.str;
   // コンボ：同じターンに攻撃カードを使うたびにダメージアップ（2枚目+30%、3枚目+60%…最大+150%）
   if (att.combo > 1) d = Math.floor(d * (1 + 0.3 * Math.min(att.combo - 1, 5)));
@@ -65,19 +74,20 @@ function hitDamage(att, t, c, base) {
 function roll(p, c, rig) {
   if (c.bodySlam) return p.shield;
   if (c.revenge > 0) return Math.floor(N(p.took) * c.revenge);
-  if (!(c.rollMax > 0)) return N(c.damage);
+  if (c.shieldPart > 0) return Math.floor(p.shield * c.shieldPart);
+  if (!(c.rollMax > 0)) return N(c.damage) + dynDamage(p, c);
   const lo = Math.min(N(c.damage) + (has(p, 'gold_dice') ? 2 : 0), c.rollMax);
   return rig ? c.rollMax : lo + rand(c.rollMax - lo + 1);
 }
 
 // 平均の威力（CPUの判断用）
-const avgBase = (p, c) => c.bodySlam || c.revenge > 0 ? roll(p, c) : c.rollMax > 0 ? Math.floor((N(c.damage) + c.rollMax) / 2) : N(c.damage);
+const avgBase = (p, c) => c.rollMax > 0 && !c.bodySlam ? Math.floor((N(c.damage) + c.rollMax) / 2) : roll(p, c);
 // ダメージの予告：会心・大当たり・回避はふくめない。{min,max} は盾を引いたあとにHPが減る量、raw は盾を引く前
 function previewDamage(p, t, c) {
   if (!DB.hits(c)) return null;
   const lo = c.rollMax > 0 && !c.bodySlam ? (p.rigged ? c.rollMax : Math.min(N(c.damage) + (has(p, 'gold_dice') ? 2 : 0), c.rollMax)) : roll(p, c), hi = c.rollMax > 0 && !c.bodySlam ? c.rollMax : lo;
   const att = Object.assign({}, p, { combo: N(p.combo) + 1 }), m = p.doubleNext ? 2 : 1;
-  const sum = b => hitDamage(att, t, c, b * m) * c.hits, a = sum(lo), b = sum(hi);
+  const sum = b => hitDamage(att, t, c, b * m) * hitsOf(p, c, true), a = sum(lo), b = sum(hi);
   if (t.evade > 0) return { min: 0, max: 0, rawMin: 0, rawMax: 0, evade: true };
   return { min: Math.max(0, a - t.shield), max: Math.max(0, b - t.shield), rawMin: a, rawMax: b };
 }
@@ -180,7 +190,7 @@ class Engine {
       p.drawN = k.draw + (has(p, 'alarm') ? 1 : 0);
       Object.assign(p, { mp: 0, shield: 0, burn: 0, burnStacks: [], poison: 0, regen: 0, weak: 0, vuln: 0, lucky: 0, rigged: false,
         turnsTaken: 0, diaryUsed: false, saveUsed: false, alive: true, deathOrder: -1, lastGain: 0, rank: 0,
-        hand: [], discard: [], exhaust: [], choices: [], relicChoices: [], picked: false, step: '', ap: 0, adds: 0, bonusUpgrade: false, stolen: [], hitCount: 0, evade: 0, bounty: false, took: 0, dmg: 0, bonusPt: 0, apBonus: 0 });
+        hand: [], discard: [], exhaust: [], choices: [], relicChoices: [], picked: false, step: '', ap: 0, adds: 0, bonusUpgrade: false, stolen: [], hitCount: 0, evade: 0, bounty: false, took: 0, dmg: 0, bonusPt: 0, apBonus: 0, stances: [], atkCnt: 0, used: 0, brewTurn: 0, healTurn: 0, jackTurn: 0, jackMp: 0, healed: 0, brewTot: 0, jackTot: 0 });
       p.str = (has(p, 'war_vow') ? 1 : 0) + (has(p, 'war_drum') ? 1 : 0) + (p.champBuff === 'champ_str' ? 1 : 0);
       // 倍増の護符：毎試合、最初に使うカードの効果2倍
       p.doubleNext = has(p, 'double_charm');
@@ -227,10 +237,10 @@ class Engine {
   }
   cleanse(p) { Object.assign(p, { burn: 0, burnStacks: [], poison: 0, weak: 0, vuln: 0 }); }
   // 火傷をつける：つけた回ごとに残りターンが別々のスタックになる（最大火傷数で頭打ち、治すときは全部消える）
-  applyBurn(t, amount) {
+  applyBurn(t, amount, forever) {
     const R = this.R, stacks = t.burnStacks || (t.burnStacks = []);
     const add = Math.max(0, Math.min(amount, R.maxBurn - burnTotal(t)));
-    if (add > 0) stacks.push({ n: add, t: R.burnTurns });
+    if (add > 0) stacks.push({ n: add, t: forever ? 999 : R.burnTurns });
     t.burn = Math.min(R.maxBurn, burnTotal(t));
   }
   // 悪い状態を n 種類だけ治す。治す種類は、ついているものの中からランダムに選ぶ
@@ -282,6 +292,7 @@ class Engine {
     G.turn = i; G.turnNo++; G.lastTarget = -1;
     const p = G.players[i];
     p.combo = 0;
+    p.used = p.brewTurn = p.healTurn = p.jackTurn = p.jackMp = 0;
     p.hitCount = 0; // 袋叩き軽減：攻撃された人のターンが来たら、攻撃された回数をリセット（1ターンの間だけ有効）
     p.shield = isP(p, 'shieldKeep') ? Math.floor(p.shield / 3) : 0;
     if (has(p, 'smoke_bomb')) p.shield += 3;
@@ -494,7 +505,9 @@ class Engine {
     const ally = G.mode === 'team' && a.target >= 0 && a.target !== i && DB.supportable(c) && G.players[a.target]?.alive && !isFoe(G, i, a.target) ? G.players[a.target] : null, rc = ally || p;
     if (ally) tg.length = 0;
     p.hand.splice(a.card, 1);
-    (c.exhaust ? p.exhaust : p.discard).push(c.id);
+    const on = condOn(p, c), then = on ? c.then : {}, had = (p.stances || []).slice(), st = s => had.includes(s);
+    p.used = N(p.used) + 1;
+    (c.exhaust || c.stance ? p.exhaust : p.discard).push(c.id);
     p.mp -= c.cost;
     if (single) G.lastTarget = a.target;
     G.shownBy = i; G.shownCard = c.id; G.shownNo++; G.shownTargets = ally ? [a.target] : tg.slice(); G.fx = [];
@@ -506,6 +519,7 @@ class Engine {
     const rig = p.rigged && DB.lucky(c);
     if (rig) p.rigged = false;
     const jackpot = N(c.luck) > 0 && (rig || rand(100) < luckChance(p, c));
+    if (jackpot) { p.jackTurn = N(p.jackTurn) + 1; p.jackTot = N(p.jackTot) + 1; }
     // 会心：攻撃カードは10%でダメージ2倍（運がいいほど出やすい）
     const critCh = Math.min(50, 10 + (isP(p, 'luckPlus') ? 10 : 0) + Math.floor(N(c.luck) / 2));
     const crit = DB.hits(c) && rand(100) < critCh;
@@ -532,7 +546,7 @@ class Engine {
         // 変わり身：次に受ける攻撃カードを1回まるごとかわす
         if (!misfire && t.evade > 0) { t.evade--; this.log(`${t.name} は変わり身でかわした！`); G.fx.push({ t: 'evade', i: j }); continue; }
         const gr = misfire ? 0 : gangupRed(p, t);
-        for (let h = 0; h < c.hits && t.hp > 0; h++) total += this.hurt(misfire ? null : p, t, hitDamage(p, misfire ? null : t, c, roll(p, c, rig) * mult * (crit ? 2 : 1)), box);
+        for (let h = 0; h < hitsOf(p, c) && t.hp > 0; h++) total += this.hurt(misfire ? null : p, t, hitDamage(p, misfire ? null : t, c, roll(p, c, rig) * mult * (crit ? 2 : 1)), box);
         if (!misfire) t.hitCount = (t.hitCount || 0) + 1; // 袋叩き軽減：攻撃された回数を+1（1枚のカードで1回。多段ヒットでも1回だけ数える）
         this.log(`${t.name} に${total}ダメージ` + (gr > 0 ? `（袋叩き軽減 -${Math.round(gr * 100)}%）` : '') + (box.absorbed ? `（シールドで${box.absorbed}防いだ）` : ''));
         if (box.dodged) this.log(`${t.name} は攻撃をかわした！`);
@@ -544,10 +558,15 @@ class Engine {
     if (!misfire) for (const j of tg) {
       const t = G.players[j]; if (t.hp <= 0) continue;
       const dp = isP(p, 'debuffPlus') ? 1 : 0, cat = has(p, 'black_cat') ? 1 : 0;
-      if (N(c.burn) > 0) { this.applyBurn(t, c.burn * mult + (isP(p, 'burnPlus') ? 1 : 0) + (has(p, 'flint') ? 1 : 0)); this.log(`${t.name} は火傷${t.burn}になった`); }
+      if (st('hexer')) { const k = (N(c.burn) > 0) + (N(c.poison) > 0) + (N(c.weak) > 0) + (N(c.vuln) > 0); if (k) p.hp = Math.min(p.maxHp, p.hp + k); }
+      if (N(c.burn) > 0) { this.applyBurn(t, c.burn * mult + (isP(p, 'burnPlus') ? 1 : 0) + (has(p, 'flint') ? 1 : 0), st('mage')); this.log(`${t.name} は火傷${t.burn}になった`); }
       if (N(c.poison) > 0) { t.poison += c.poison * mult + dp; this.log(`${t.name} は毒${t.poison}になった`); }
       if (N(c.weak) > 0) { t.weak += c.weak * mult + dp + cat; this.log(`${t.name} は弱体${t.weak}になった`); }
       if (N(c.vuln) > 0) { t.vuln += c.vuln * mult + dp + cat; this.log(`${t.name} は脆弱${t.vuln}になった`); }
+      if (c.spread) for (const o of others) if (o !== j && G.players[o].hp > 0) {
+        const q = G.players[o], half = v => Math.ceil(v / 2);
+        if (c.spread === 'burn') this.applyBurn(q, t.burn, st('mage')); else q.poison += half(t.poison);
+      }
       if (c.shift > 0) this.shiftDebuff(p, t);
       if (c.bounty) { t.bounty = true; this.log(`${t.name} は賞金首になった！`); }
       if (N(c.junk) > 0) { for (let k = 0; k < c.junk; k++) t.discard.push('junk'); this.log(`${t.name} の捨て札に「迷惑」が${c.junk}枚`); }
@@ -557,30 +576,46 @@ class Engine {
           const src = t.pile.length ? t.pile : t.discard; if (!src.length) break;
           const at = src === t.pile ? 0 : rand(src.length);
           const stolenId = src.splice(at, 1)[0];
-          this.addToHand(p, stolenId); (p.stolen || (p.stolen = [])).push({ owner: j, id: stolenId }); got++;
+          if (st('thief')) t.poison += 2; this.addToHand(p, stolenId); (p.stolen || (p.stolen = [])).push({ owner: j, id: stolenId }); got++;
         }
         this.log(got ? `${p.name} は ${t.name} からカードを${got}枚盗んだ` : `${t.name} から盗めるカードがなかった`);
       }
     }
     if (N(c.evade) > 0) p.evade = N(p.evade) + c.evade;
     if (N(c.shieldMax) > 0) { const lo = Math.min(N(c.shield) + (has(p, 'gold_dice') ? 2 : 0), c.shieldMax); this.gainShield(rc, (rig ? c.shieldMax : lo + rand(c.shieldMax - lo + 1)) * mult); }
-    else this.gainShield(rc, N(c.shield) * mult);
+    else this.gainShield(rc, (N(c.shield) + N(then.shield)) * mult);
     if (N(c.thorns) > 0) p.thorns += c.thorns * mult;
     if (N(c.str) > 0) p.str += c.str * mult;
     // 治療は「悪い状態を cleanseN 種類治す」＋「HP回復」を両方やる（悪い状態がなくても回復する）
     const cureN = N(c.cleanseN) || (c.cleanse ? 99 : 0);
     if (cureN >= 99) this.cleanse(rc);
     else if (cureN > 0) this.cureTypes(rc, cureN);
-    if (N(c.heal) > 0) rc.hp = Math.min(rc.maxHp, rc.hp + this.healAmount(p, c.heal * mult));
+    const healBase = N(c.heal) + N(c.healPerDeb) * others.reduce((s, j) => s + (G.players[j].hp > 0 ? debuffs(G.players[j]) : 0), 0);
+    const healV = healBase > 0 ? this.healAmount(p, healBase * mult) : 0;
+    if (healV > 0) { rc.hp = Math.min(rc.maxHp, rc.hp + healV); p.healTurn = N(p.healTurn) + 1; p.healed = N(p.healed) + healV; }
     if (N(c.regen) > 0) rc.regen += c.regen * mult;
     if (N(c.luckBuff) > 0) p.lucky += c.luckBuff;
     if (c.rig) p.rigged = true;
     if (N(c.draw) > 0) this.draw(p, c.draw * mult);
+    if (N(then.draw) > 0) this.draw(p, then.draw);
     if (N(c.mp) > 0) p.mp += c.mp * mult;
+    if (N(then.mp) > 0) p.mp += then.mp;
     if (jackpot && N(c.mpJackpot) > 0) { p.mp += c.mpJackpot; this.log(`${p.name} は大当たりでMP+${c.mpJackpot}`); }
-    if (N(c.createN) > 0) this.brew(p, c.createN * mult);
+    if (N(c.createN) > 0) this.brew(p, (c.createN + N(then.createN)) * mult);
+    // ---- 構え：使うと試合中ずっと続く。効果は、使ったカードの次のカードから
+    if (c.rarity === 'brew') { p.brewTurn = N(p.brewTurn) + 1; p.brewTot = N(p.brewTot) + 1; }
+    const foes = () => others.filter(j => G.players[j].hp > 0);
+    const zap = (j, v) => { const t = G.players[j], a = Math.min(t.shield, v); t.shield -= a; t.hp -= v - a; t.took = N(t.took) + v - a; p.dmg = N(p.dmg) + v - a; this.log(`${p.name} の構え！ ${t.name} に${v}ダメージ`); this.afterHpLoss(t); };
+    const zapOne = v => { const f = foes(); if (f.length && v > 0) zap(f[rand(f.length)], v); };
+    if (DB.hits(c)) { p.atkCnt = N(p.atkCnt) + 1; if (st('warrior') && p.atkCnt % 4 === 0) { p.str++; this.log(`${p.name} の構え！ 筋力+1`); } }
+    if (st('knight') && (N(c.shield) > 0 || N(c.shieldMax) > 0)) zapOne(4);
+    if (st('priest') && healV > 0) zapOne(Math.ceil(healV / 4));
+    if (st('alchemist') && c.rarity === 'brew') foes().forEach(j => zap(j, 2));
+    if (st('gambler') && jackpot && N(p.jackMp) < 1) { p.jackMp = N(p.jackMp) + 1; p.mp++; }
+    if (st('ninja') && c.cost === 0) zapOne(3);
+    if (c.stance && !had.includes(c.stance)) { p.stances = had.concat(c.stance); if (c.stance === 'warrior') p.atkCnt = 0; this.log(`${p.name} は「${c.name}」に入った！`); G.fx.push({ t: 'stance' }); }
 
-    for (const j of tg) {
+    for (const j of new Set([...tg, ...others])) {
       const t = G.players[j], was = t.alive;
       this.kill(t);
       if (was && !t.alive && t.bounty) {
@@ -711,7 +746,7 @@ class Engine {
       const m = c.target === 'all' ? others.length : 1;
       const lm = 1 + (N(c.luck) > 0 ? luckChance(p, c) / 100 * (Math.max(2, N(c.jackpot)) - 1) : 0);
       let s = 0;
-      if (DB.hits(c)) { const avg = avgBase(p, c); s += hitDamage(p, wt, c, avg) * c.hits * m * lm * (1 - N(c.backfire) / 100 * 2); }
+      if (DB.hits(c)) { const avg = avgBase(p, c); s += hitDamage(p, wt, c, avg) * hitsOf(p, c, true) * m * lm * (1 - N(c.backfire) / 100 * 2); }
       s += N(c.burn) * 2.5 * m + N(c.poison) * 1.5 * m + N(c.weak) * 1.5 * m + N(c.vuln) * 2 * m + N(c.junk) * 1.5 * m + N(c.steal) * 3;
       if (N(c.shield) > 0 || N(c.shieldMax) > 0) s += (N(c.shield) + N(c.shieldMax)) / (N(c.shieldMax) > 0 ? 2 : 1) * (low ? 1.2 : 0.6) * lm;
       s += N(c.thorns) * 1.5 + N(c.str) * 4;
@@ -723,6 +758,16 @@ class Engine {
       if (N(c.luckBuff) > 0 || c.rig) s += 4;
       if (N(c.selfDamage) > 0) s -= p.hp <= c.selfDamage + 4 ? 100 : c.selfDamage * 0.6;
       s -= N(c.selfVuln) * 1.5;
+      if (c.stance) s = inStance(p, c.stance) ? 0 : 14;
+      if (c.spread) s += c.spread === 'burn' ? (wt.burn + 2) * 2 * (others.length - 1) : 2.5 * (others.length - 1);
+      if (N(c.healPerDeb) > 0) s += Math.min(c.healPerDeb * others.reduce((x, j) => x + debuffs(G.players[j]), 0), p.maxHp - p.hp) * 1.1;
+      if (c.when) { if (condOn(p, c)) s += N(c.then.draw) * 3 + N(c.then.mp) * 3 + N(c.then.shield) * 0.6 + N(c.then.createN) * 4; else s *= 0.6; }
+      if (N(c.perUsed) > 0 && p.used < 3) s *= 0.5;
+      if (inStance(p, 'thief')) s += N(c.steal) * 3;
+      if (inStance(p, 'knight') && (N(c.shield) > 0 || N(c.shieldMax) > 0)) s += 3;
+      if (inStance(p, 'priest') && N(c.heal) > 0) s += this.healAmount(p, c.heal) / 2;
+      if (inStance(p, 'ninja') && c.cost === 0) s += 2;
+      if (inStance(p, 'alchemist') && c.rarity === 'brew') s += 2 * others.length;
       if (c.shift > 0) s += debuffs(p) > 0 ? 7 : 0;
       if (c.bounty) s += wt.bounty ? 0 : 3;
       if (c.evade > 0) s += p.evade > 0 ? 1 : 6;
